@@ -29,7 +29,10 @@ export async function runMicroBenchmarks(): Promise<void> {
   // Hoisted Pre-Serialized POST Payload
   const postUrl = "http://localhost/user";
   const postBody = JSON.stringify({ name: "Wriothesley", role: "Administrator" });
-  const postHeaders = { "Content-Type": "application/json" };
+  const postHeaders = {
+    "Content-Type": "application/json",
+    "Content-Length": String(Buffer.byteLength(postBody)),
+  };
   const createPostReq = () =>
     new Request(postUrl, {
       method: "POST",

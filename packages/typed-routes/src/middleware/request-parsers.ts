@@ -17,7 +17,12 @@ import type { RuntimeAdapter } from "~/adapters/types";
 export const DEFAULT_MAX_BODY_SIZE = 1_048_576; // 1 MiB
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder();
+const EMPTY_BYTES = new Uint8Array(0);
 const BODY_TOO_LARGE_ERROR = Symbol("BODY_TOO_LARGE");
+
+export const BODY_PARSE_TOO_LARGE: unique symbol = Symbol("typed-routes.bodyTooLarge");
+export const BODY_PARSE_INVALID_JSON: unique symbol = Symbol("typed-routes.bodyInvalidJson");
+export const BODY_PARSE_STREAM_ERROR: unique symbol = Symbol("typed-routes.bodyStreamError");
 
 function bodySizeLimitFailure(maxBodySize: number): ValidationResult<unknown> {
   return ValidationOutcome.fail<unknown>([
@@ -30,26 +35,34 @@ async function readBoundedStreamBytes(
   maxBodySize: number,
 ): Promise<Uint8Array | null> {
   const reader = body.getReader();
-  const chunks: Uint8Array[] = [];
+  let firstChunk: Uint8Array | null = null;
+  let chunks: Uint8Array[] | null = null;
   let totalBytes = 0;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
-      if (value) {
+      if (value && value.byteLength > 0) {
         totalBytes += value.byteLength;
         if (totalBytes > maxBodySize) {
           await reader.cancel().catch(() => {});
           return null;
         }
-        chunks.push(value);
+        if (firstChunk === null) {
+          firstChunk = value;
+        } else {
+          if (chunks === null) {
+            chunks = [firstChunk];
+          }
+          chunks.push(value);
+        }
       }
     }
   } finally {
     reader.releaseLock();
   }
-  if (chunks.length === 0) return new Uint8Array(0);
-  if (chunks.length === 1) return chunks[0];
+  if (firstChunk === null) return EMPTY_BYTES;
+  if (chunks === null) return firstChunk;
   const merged = new Uint8Array(totalBytes);
   let offset = 0;
   for (let i = 0; i < chunks.length; i++) {
@@ -57,6 +70,45 @@ async function readBoundedStreamBytes(
     offset += chunks[i].byteLength;
   }
   return merged;
+}
+
+/**
+ * Reads and parses a JSON request body directly while enforcing `maxBodySize` on streamed chunks.
+ * Returns one of `BODY_PARSE_TOO_LARGE`, `BODY_PARSE_INVALID_JSON`, or `BODY_PARSE_STREAM_ERROR`
+ * on failure so hot-path dispatchers avoid intermediate outcome wrapper allocations.
+ */
+export async function readBoundedJsonDirect(
+  request: Request,
+  maxBodySize: number,
+): Promise<unknown> {
+  const body = request.body;
+  if (body == null) {
+    return undefined;
+  }
+  if (!Number.isFinite(maxBodySize)) {
+    try {
+      return await request.json();
+    } catch {
+      return BODY_PARSE_INVALID_JSON;
+    }
+  }
+  let bytes: Uint8Array | null;
+  try {
+    bytes = await readBoundedStreamBytes(body, maxBodySize);
+  } catch {
+    return BODY_PARSE_STREAM_ERROR;
+  }
+  if (bytes === null) {
+    return BODY_PARSE_TOO_LARGE;
+  }
+  if (bytes.byteLength === 0) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(TEXT_DECODER.decode(bytes));
+  } catch {
+    return BODY_PARSE_INVALID_JSON;
+  }
 }
 
 function createBoundedStream(

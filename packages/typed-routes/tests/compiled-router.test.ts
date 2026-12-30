@@ -305,4 +305,140 @@ describe("Phase 2: Sync-First Compiled Router & Specialized Dispatchers", () => 
       ]),
     ).toThrow(/Duplicate API routes/);
   });
+
+  it("handles Content-Length and flattened bounded-stream JSON body-only routes safely", async () => {
+    const route = defineRoute({});
+    const POST = route.handler(
+      { body: v.object({ name: v.string(), count: v.number() }) },
+      (event) => json({ ok: true, ...event.body }),
+    );
+    const handler = createFetchHandler(
+      [
+        {
+          path: "/api/items",
+          $$route: { require: () => ({ route }) },
+          $POST: { require: () => ({ POST }) },
+        },
+      ],
+      { maxBodySize: 64 },
+    );
+
+    const enc = new TextEncoder();
+    const validPayload = JSON.stringify({ name: "Ada", count: 7 });
+
+    // 1. Valid JSON WITH Content-Length (fast native path)
+    const clRes = await handler(
+      new Request("http://localhost/api/items", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(enc.encode(validPayload).byteLength),
+        },
+        body: validPayload,
+      }),
+    );
+    expect(clRes.status).toBe(200);
+    expect(await clRes.json()).toEqual({ ok: true, name: "Ada", count: 7 });
+
+    // 2. Valid JSON WITHOUT Content-Length (flattened readBoundedJsonDirect path)
+    const noClRes = await handler(
+      new Request("http://localhost/api/items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: validPayload,
+      }),
+    );
+    expect(noClRes.status).toBe(200);
+    expect(await noClRes.json()).toEqual({ ok: true, name: "Ada", count: 7 });
+
+    // 3. Valid multi-chunk ReadableStream JSON WITHOUT Content-Length
+    const multiChunk = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(enc.encode('{"name":"Gr'));
+        controller.enqueue(enc.encode('ace","count":3}'));
+        controller.close();
+      },
+    });
+    const multiRes = await handler(
+      new Request("http://localhost/api/items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: multiChunk,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(multiRes.status).toBe(200);
+    expect(await multiRes.json()).toEqual({ ok: true, name: "Grace", count: 3 });
+
+    // 4. Oversized ReadableStream JSON WITHOUT Content-Length
+    const bigStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(enc.encode(JSON.stringify({ name: "x".repeat(80), count: 1 })));
+        controller.close();
+      },
+    });
+    const bigStreamRes = await handler(
+      new Request("http://localhost/api/items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: bigStream,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(bigStreamRes.status).toBe(400);
+    expect(JSON.stringify(await bigStreamRes.json())).toContain("exceeds maximum allowed size");
+
+    // 5. Oversized Content-Length header
+    const bigClRes = await handler(
+      new Request("http://localhost/api/items", {
+        method: "POST",
+        headers: { "content-type": "application/json", "content-length": "128" },
+        body: validPayload,
+      }),
+    );
+    expect(bigClRes.status).toBe(400);
+    expect(JSON.stringify(await bigClRes.json())).toContain("exceeds maximum allowed size");
+
+    // 6. Malformed JSON WITHOUT Content-Length
+    const badJsonRes = await handler(
+      new Request("http://localhost/api/items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{bad json",
+      }),
+    );
+    expect(badJsonRes.status).toBe(400);
+    expect(JSON.stringify(await badJsonRes.json())).toContain(
+      "Invalid JSON payload in request body",
+    );
+
+    // 7. Failing ReadableStream WITHOUT Content-Length (redacted message)
+    const failStream = new ReadableStream<Uint8Array>({
+      pull() {
+        throw new Error("internal socket secret");
+      },
+    });
+    const failStreamRes = await handler(
+      new Request("http://localhost/api/items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: failStream,
+        duplex: "half",
+      } as RequestInit),
+    );
+    expect(failStreamRes.status).toBe(400);
+    const failBody = JSON.stringify(await failStreamRes.json());
+    expect(failBody).toContain("Failed to read request body stream");
+    expect(failBody).not.toContain("internal socket secret");
+
+    // 8. Strict non-coercion WITHOUT Content-Length
+    const coerceRes = await handler(
+      new Request("http://localhost/api/items", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "Ada", count: "42" }),
+      }),
+    );
+    expect(coerceRes.status).toBe(400);
+  });
 });

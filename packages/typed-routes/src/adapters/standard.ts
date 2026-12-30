@@ -12,15 +12,15 @@ export function presetStandard(): RuntimeAdapter {
   return {
     name: "standard",
     parseQuery: parseFastQueryString,
-    async readJson(request: Request): Promise<unknown> {
+    readJson(request: Request): Promise<unknown> {
       if (!request.body) {
-        return undefined;
+        return Promise.resolve(undefined);
       }
       return request.json();
     },
-    async readText(request: Request): Promise<string> {
+    readText(request: Request): Promise<string> {
       if (!request.body) {
-        return "";
+        return Promise.resolve("");
       }
       return request.text();
     },

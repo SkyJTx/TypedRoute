@@ -59,10 +59,14 @@ import {
 } from "./route-meta";
 import { toRadixPath, type HttpMethod, type HttpMethodKey } from "./route-matcher";
 import {
+  BODY_PARSE_INVALID_JSON,
+  BODY_PARSE_STREAM_ERROR,
+  BODY_PARSE_TOO_LARGE,
   DEFAULT_MAX_BODY_SIZE,
   parseRequestBodyWithMeta,
   parseRequestCookies,
   parseRequestHeaders,
+  readBoundedJsonDirect,
 } from "./request-parsers";
 import {
   APIRequestEvent,
@@ -1769,50 +1773,61 @@ function compileSpecializedDispatcher(
 
   if (hasOnlyJsonBody) {
     const maxBodySize = options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
+    const useDirectRequestJson = adapter === bunAdapter || adapter === standardAdapter;
     const readJsonFn = adapter.readJson;
-    return function dispatchBodyOnlyJson(eventOrRequest, request, rawParams, searchStr, next) {
-      const clHeader = request.headers.get("content-length");
-      if (clHeader === null || clHeader.length === 0) {
-        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
-      }
-      const cl = Number(clHeader);
-      if (
-        Number.isNaN(cl) ||
-        cl <= 0 ||
-        cl > maxBodySize ||
-        request.headers.get("transfer-encoding") !== null
-      ) {
-        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
-      }
-      const ctHeader = request.headers.get("content-type");
-      if (
-        ctHeader !== null &&
-        ctHeader.length > 0 &&
-        ctHeader !== "application/json" &&
-        !ctHeader.startsWith("application/json;")
-      ) {
-        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
-      }
+    const tooLargeMessage = `Request body exceeds maximum allowed size of ${maxBodySize} bytes`;
 
-      const jsonPromise = readJsonFn ? readJsonFn(request) : request.json();
-      return jsonPromise.then(
-        (rawBody) => {
-          const vb = fastStrictBodyVal(rawBody);
-          if (vb === FAST_VALIDATION_FAIL) {
-            return Promise.resolve(hBodyVal(rawBody, false)).then((bRes) => {
-              if (!bRes.success) {
-                return failVal(
-                  "body",
-                  bRes.issues ?? [],
-                  rawParams,
-                  searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
-                  eventOrRequest,
-                  request,
-                  next,
-                  { rawBody },
-                );
-              }
-              const event = createEventForDispatch(
+    const failInvalidJson = (
+      eventOrRequest: MiddlewareInput,
+      request: Request,
+      rawParams: Record<string, string | undefined>,
+      searchStr: string,
+      next: MiddlewareNext,
+    ) =>
+      failVal(
+        "body",
+        [{ message: "Invalid JSON payload in request body" }],
+        rawParams,
+        searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
+        eventOrRequest,
+        request,
+        next,
+      );
+
+    const handleParsedJson = (
+      rawBody: unknown,
+      eventOrRequest: MiddlewareInput,
+      request: Request,
+      rawParams: Record<string, string | undefined>,
+      searchStr: string,
+      next: MiddlewareNext,
+    ): Response | Promise<Response> => {
+      const vb = fastStrictBodyVal(rawBody);
+      if (vb === FAST_VALIDATION_FAIL) {
+        return Promise.resolve(hBodyVal(rawBody, false)).then((bRes) => {
+          if (!bRes.success) {
+            return failVal(
+              "body",
+              bRes.issues ?? [],
+              rawParams,
+              searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
+              eventOrRequest,
+              request,
+              next,
+              { rawBody },
+            );
+          }
+          const event = isFetchMode
+            ? (new APIRequestEvent(
+                request,
+                rawParams,
+                UNSET_EVENT_FIELD,
+                searchStr,
+                UNSET_EVENT_FIELD,
+                UNSET_EVENT_FIELD,
+                adapter,
+              ) as unknown as APIEvent)
+            : createEventForDispatch(
                 eventOrRequest,
                 request,
                 rawParams,
@@ -1823,20 +1838,30 @@ function compileSpecializedDispatcher(
                 adapter,
                 options,
                 getEvent,
-                isFetchMode,
+                false,
               );
-              event.body = bRes.data;
-              return invokeHandlerAndFinalize(
-                event,
-                rawParams,
-                EMPTY_RECORD,
-                eventOrRequest,
-                request,
-                next,
-              );
-            });
-          }
-          const event = createEventForDispatch(
+          event.body = bRes.data;
+          return invokeHandlerAndFinalize(
+            event,
+            rawParams,
+            EMPTY_RECORD,
+            eventOrRequest,
+            request,
+            next,
+          );
+        });
+      }
+      const event = isFetchMode
+        ? (new APIRequestEvent(
+            request,
+            rawParams,
+            UNSET_EVENT_FIELD,
+            searchStr,
+            UNSET_EVENT_FIELD,
+            UNSET_EVENT_FIELD,
+            adapter,
+          ) as unknown as APIEvent)
+        : createEventForDispatch(
             eventOrRequest,
             request,
             rawParams,
@@ -1847,30 +1872,106 @@ function compileSpecializedDispatcher(
             adapter,
             options,
             getEvent,
-            isFetchMode,
+            false,
           );
-          event.body = vb;
-          try {
-            const result = handlerFn(event);
-            if (result instanceof Response) {
-              return result;
-            }
-            return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
-          } catch (err) {
-            return handleThrownRouteError(err, options, request, event);
-          }
-        },
-        () =>
-          failVal(
+      event.body = vb;
+      try {
+        const result = handlerFn(event);
+        if (result instanceof Response) {
+          return result;
+        }
+        return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
+      } catch (err) {
+        return handleThrownRouteError(err, options, request, event);
+      }
+    };
+
+    const dispatchNativeJson = (
+      eventOrRequest: MiddlewareInput,
+      request: Request,
+      rawParams: Record<string, string | undefined>,
+      searchStr: string,
+      next: MiddlewareNext,
+    ): Promise<Response> => {
+      const jsonPromise = useDirectRequestJson
+        ? request.json()
+        : readJsonFn
+          ? readJsonFn(request)
+          : request.json();
+      return jsonPromise.then(
+        (rawBody) => handleParsedJson(rawBody, eventOrRequest, request, rawParams, searchStr, next),
+        () => failInvalidJson(eventOrRequest, request, rawParams, searchStr, next),
+      );
+    };
+
+    return function dispatchBodyOnlyJson(eventOrRequest, request, rawParams, searchStr, next) {
+      const ctHeader = request.headers.get("content-type");
+      if (
+        ctHeader !== null &&
+        ctHeader.length > 0 &&
+        ctHeader !== "application/json" &&
+        !ctHeader.startsWith("application/json;")
+      ) {
+        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+      }
+
+      const clHeader = request.headers.get("content-length");
+      if (clHeader !== null && clHeader.length > 0) {
+        const cl = Number(clHeader);
+        if (cl > maxBodySize) {
+          return failVal(
             "body",
-            [{ message: "Invalid JSON payload in request body" }],
+            [{ message: tooLargeMessage }],
             rawParams,
             searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
             eventOrRequest,
             request,
             next,
-          ),
-      );
+          );
+        }
+        if (!Number.isNaN(cl) && cl > 0 && request.headers.get("transfer-encoding") === null) {
+          return dispatchNativeJson(eventOrRequest, request, rawParams, searchStr, next);
+        }
+        if (cl === 0 && request.headers.get("transfer-encoding") === null) {
+          return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+        }
+      }
+
+      if (request.body == null) {
+        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+      }
+      if (!Number.isFinite(maxBodySize)) {
+        return dispatchNativeJson(eventOrRequest, request, rawParams, searchStr, next);
+      }
+
+      return readBoundedJsonDirect(request, maxBodySize).then((rawBody) => {
+        if (rawBody === BODY_PARSE_TOO_LARGE) {
+          return failVal(
+            "body",
+            [{ message: tooLargeMessage }],
+            rawParams,
+            searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
+            eventOrRequest,
+            request,
+            next,
+          );
+        }
+        if (rawBody === BODY_PARSE_INVALID_JSON) {
+          return failInvalidJson(eventOrRequest, request, rawParams, searchStr, next);
+        }
+        if (rawBody === BODY_PARSE_STREAM_ERROR) {
+          return failVal(
+            "body",
+            [{ message: "Failed to read request body stream" }],
+            rawParams,
+            searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
+            eventOrRequest,
+            request,
+            next,
+          );
+        }
+        return handleParsedJson(rawBody, eventOrRequest, request, rawParams, searchStr, next);
+      });
     };
   }
 

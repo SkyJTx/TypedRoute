@@ -72,23 +72,23 @@ export function presetBun(): RuntimeAdapter {
       }
       return parseFastQueryString(clean);
     },
-    async readJson(request: Request): Promise<unknown> {
+    readJson(request: Request): Promise<unknown> {
       if (typeof request.json === "function") {
         return request.json();
       }
       if (request.body && toJSON) {
         return toJSON(request.body);
       }
-      return undefined;
+      return Promise.resolve(undefined);
     },
-    async readText(request: Request): Promise<string> {
+    readText(request: Request): Promise<string> {
       if (typeof request.text === "function") {
         return request.text();
       }
       if (request.body && toText) {
         return toText(request.body);
       }
-      return "";
+      return Promise.resolve("");
     },
     parseHeaders(headers: Headers): Record<string, string | undefined> {
       if (typeof (headers as { toJSON?: unknown }).toJSON === "function") {

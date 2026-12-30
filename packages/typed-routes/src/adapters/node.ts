@@ -96,18 +96,18 @@ export function presetNode(): RuntimeAdapter {
       }
       return parsed as Record<string, unknown>;
     },
-    async readJson(request: Request): Promise<unknown> {
+    readJson(request: Request): Promise<unknown> {
       if (!request.body) {
-        return undefined;
+        return Promise.resolve(undefined);
       }
       if (streamJson) {
         return streamJson(request.body);
       }
       return request.json();
     },
-    async readText(request: Request): Promise<string> {
+    readText(request: Request): Promise<string> {
       if (!request.body) {
-        return "";
+        return Promise.resolve("");
       }
       if (streamText) {
         return streamText(request.body);
