@@ -11,7 +11,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "elysia": "2.0.0-rc.1"
+    "elysia": "2.0.0-rc.13"
   },
   "devDependencies": {
     "@types/bun": "latest",

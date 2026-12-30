@@ -10,9 +10,9 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@hono/valibot-validator": "^0.6.2",
-    "hono": "^4.13.16",
-    "valibot": "^1.5.0"
+    "@hono/valibot-validator": "^0.6.3",
+    "hono": "^5.0.6",
+    "valibot": "^1.6.0"
   },
   "devDependencies": {
     "@types/bun": "latest",
