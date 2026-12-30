@@ -1,5 +1,20 @@
 # @skyjt/typed-routes-solid
 
+## 0.8.0
+
+### Minor Changes
+
+- Re-exported standalone fetch handler, native server adapters, runtime adapter utilities, and typed response body helpers from `@skyjt/typed-routes`:
+
+  - **Server Entrypoints & Native Adapters**: Re-exported `createFetchHandler`, `FetchHandlerOptions`, `toBunServeOptions`, `BunRouteRequest`, `BunNativeRouteHandler`, `BunServeAdapterResult`, `createNodeHandler`, `NodeIncomingMessageLike`, and `NodeServerResponseLike`.
+  - **Runtime Adapter Utilities & Presets**: Re-exported `RuntimeAdapter`, `RuntimeAdapterPreset`, `createRuntimeAdapter`, `resolveRuntimeAdapter`, `presetStandard`, `standardAdapter`, `presetBun`, `bunAdapter`, `presetNode`, and `nodeAdapter`.
+  - **Typed Response Body Accessors**: Re-exported `TYPED_RESPONSE_BODY` and `getTypedResponseBody`.
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@skyjt/typed-routes@0.10.0` (peerDependency updated to `"^0.10.0"`)
+
 ## 0.7.1
 
 ### Patch Changes

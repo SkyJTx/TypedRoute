@@ -1,5 +1,17 @@
 # @skyjt/typed-routes
 
+## 0.10.0
+
+### Minor Changes
+
+- High-Throughput Compiled Router, Optimistic JIT Schema Compiler, Native Server Adapters, Lazy OpenAPI Splitting, and Modular Subpath Exports:
+
+  - **Two-Tier Sync-First Compiled Router & `createFetchHandler`**: Replaced runtime `filesystem-routing/api` / `radix3` matching in `createMiddleware` with a zero-dependency two-tier compiled router (`compiled-router.ts`) featuring per-method static lookup tables, a zero-split dynamic trie with `maxDepth` disambiguation, shared per-ref module caches across `GET`/`HEAD`, sync-first `createMiddleware` returning `Response | Promise<Response>`, and standalone `createFetchHandler(routes, { onNotFound })`. Removed dead `buildMatcherAndMetadata` / `toApiHandlerRef` matcher code from `route-matcher.ts`.
+  - **Optimistic JIT Schema Compiler, Single-Pass Query Parser & Closed-Object JSON Serializer (`jit-compiler.ts`)**: Added `tryCompileFastValidator`, `tryCompileFastQueryParser`, and `tryCompileFastJsonSerializer` for pure Valibot and Zod v3/v4 schemas (including lone UTF-16 surrogate escaping guards in `fastEscapeJsonString`) plus dedicated single-target dispatch fast-paths (params-only, route-search-only, JSON body-only) with soundness-first bailouts and exact slow-path error fallback.
+  - **Native Runtime Server Adapters (`toBunServeOptions`, `createNodeHandler`)**: Added `toBunServeOptions` to register static and `:param` HTTP routes directly in Bun's native `Bun.serve({ routes, fetch })` Zig route table while sharing a single compiled router instance, and `createNodeHandler` for Node.js `http.createServer` with `maxBodySize` enforcement across `Content-Length` headers and chunked streams (`413 Payload Too Large`).
+  - **Lazy OpenAPI Code-Splitting & Modular Subpath Exports**: Replaced top-level OpenAPI imports in `middleware.ts` with lazy dynamic `import("~/openapi")` chunk-splitting and added dedicated subpath exports: `@skyjt/typed-routes/server`, `./openapi`, `./client`, `./adapters/bun`, `./adapters/node`, and `./vite`.
+  - **Hot-Path Engine & Resource Optimizations**: Fixed Bun runtime auto-detection (`globalThis.Bun !== undefined`), added a `Content-Length` body fast-path (`parseRequestBodyWithMeta`) while retaining bounded streaming DoS protection, switched default and numeric-status `json()` calls to native `Response.json()` with frozen `STATUS_INIT_CACHE`, merged single-pass finite number coercion (`tryParseFiniteNumber`), and introduced monomorphic `APIRequestEvent` with lazy memoized `search`, `headers`, and `cookies` getters.
+
 ## 0.9.1
 
 ### Patch Changes
