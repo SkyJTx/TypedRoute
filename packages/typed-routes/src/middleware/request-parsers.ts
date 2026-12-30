@@ -205,71 +205,162 @@ export function parseRequestCookies(
   return out;
 }
 
+export interface ParsedBodyWithMeta {
+  readonly result: ValidationResult<unknown>;
+  readonly allowBodyCoercion: boolean;
+}
+
+function parseContentLength(header: string | null): number {
+  if (header === null || header.length === 0) {
+    return -1;
+  }
+  const trimmed = header.trim();
+  if (trimmed.length === 0) {
+    return -1;
+  }
+  const num = Number(trimmed);
+  if (Number.isNaN(num) || num < 0) {
+    return -1;
+  }
+  return num;
+}
+
+function classifyContentType(raw: string | null): {
+  kind: "json" | "urlencoded" | "multipart" | "text" | "binary";
+  allowCoercion: boolean;
+} {
+  if (raw === null || raw.length === 0) {
+    return { kind: "json", allowCoercion: false };
+  }
+  if (raw === "application/json" || raw.startsWith("application/json;")) {
+    return { kind: "json", allowCoercion: false };
+  }
+  if (
+    raw === "application/x-www-form-urlencoded" ||
+    raw.startsWith("application/x-www-form-urlencoded;")
+  ) {
+    return { kind: "urlencoded", allowCoercion: true };
+  }
+  if (raw.startsWith("multipart/form-data")) {
+    return { kind: "multipart", allowCoercion: true };
+  }
+  if (raw.startsWith("text/")) {
+    return { kind: "text", allowCoercion: false };
+  }
+  const lower = raw.toLowerCase();
+  if (lower.includes("application/json") || lower.includes("+json")) {
+    return { kind: "json", allowCoercion: false };
+  }
+  if (lower.includes("application/x-www-form-urlencoded")) {
+    return { kind: "urlencoded", allowCoercion: true };
+  }
+  if (lower.includes("multipart/form-data")) {
+    return { kind: "multipart", allowCoercion: true };
+  }
+  if (lower.startsWith("text/")) {
+    return { kind: "text", allowCoercion: false };
+  }
+  return { kind: "binary", allowCoercion: false };
+}
+
 /**
- * Decodes a `Request` payload according to its `Content-Type` header:
- * - `application/json` or `*+json`: parsed JSON (malformed JSON returns a clean validation failure)
- * - `application/x-www-form-urlencoded`: parsed query record with primitive coercion
- * - `multipart/form-data`: plain object of form fields and `File` entries
- * - `text/*`: raw string
- * - fallback: `ArrayBuffer`
+ * Decodes a `Request` payload according to its `Content-Type` header and reports whether
+ * body coercion is allowed (form-encoded and multipart bodies only), avoiding redundant header lookups.
  */
-export async function parseRequestBody(
+export async function parseRequestBodyWithMeta(
   request: Request,
   adapter?: RuntimeAdapter,
   maxBodySize: number = DEFAULT_MAX_BODY_SIZE,
-): Promise<ValidationResult<unknown>> {
-  const contentLengthHeader = request.headers.get("content-length");
-  if (contentLengthHeader !== null) {
-    const contentLength = Number(contentLengthHeader);
-    if (!Number.isNaN(contentLength) && contentLength > maxBodySize) {
-      return bodySizeLimitFailure(maxBodySize);
-    }
+): Promise<ParsedBodyWithMeta> {
+  const parsedContentLength = parseContentLength(request.headers.get("content-length"));
+  if (parsedContentLength > maxBodySize) {
+    return { result: bodySizeLimitFailure(maxBodySize), allowBodyCoercion: false };
   }
-  const contentTypeHeader = request.headers.get("content-type");
-  const contentType = contentTypeHeader ? contentTypeHeader.toLowerCase() : "";
+  const ct = classifyContentType(request.headers.get("content-type"));
+  const hasSafeContentLength =
+    parsedContentLength >= 0 && request.headers.get("transfer-encoding") === null;
 
   try {
-    if (
-      contentType === "" ||
-      contentType.includes("application/json") ||
-      contentType.includes("+json")
-    ) {
+    if (ct.kind === "json") {
+      if (hasSafeContentLength) {
+        if (parsedContentLength === 0) {
+          return { result: ValidationOutcome.ok<unknown>(undefined), allowBodyCoercion: false };
+        }
+        try {
+          const data = adapter?.readJson ? await adapter.readJson(request) : await request.json();
+          return { result: ValidationOutcome.ok<unknown>(data), allowBodyCoercion: false };
+        } catch {
+          return {
+            result: ValidationOutcome.fail<unknown>([
+              { message: "Invalid JSON payload in request body" },
+            ]),
+            allowBodyCoercion: false,
+          };
+        }
+      }
       if (adapter?.readJson && (request.body == null || !Number.isFinite(maxBodySize))) {
         try {
           const data = await adapter.readJson(request);
-          return ValidationOutcome.ok<unknown>(data);
+          return { result: ValidationOutcome.ok<unknown>(data), allowBodyCoercion: false };
         } catch {
-          return ValidationOutcome.fail<unknown>([
-            { message: "Invalid JSON payload in request body" },
-          ]);
+          return {
+            result: ValidationOutcome.fail<unknown>([
+              { message: "Invalid JSON payload in request body" },
+            ]),
+            allowBodyCoercion: false,
+          };
         }
       }
       const textRes = await readBoundedText(request, adapter, maxBodySize, true);
-      if (!textRes.ok) return textRes.failure;
+      if (!textRes.ok) {
+        return { result: textRes.failure, allowBodyCoercion: false };
+      }
       if (textRes.text.length === 0) {
-        return ValidationOutcome.ok<unknown>(undefined);
+        return { result: ValidationOutcome.ok<unknown>(undefined), allowBodyCoercion: false };
       }
       try {
-        return ValidationOutcome.ok<unknown>(JSON.parse(textRes.text));
+        return {
+          result: ValidationOutcome.ok<unknown>(JSON.parse(textRes.text)),
+          allowBodyCoercion: false,
+        };
       } catch {
-        return ValidationOutcome.fail<unknown>([
-          { message: "Invalid JSON payload in request body" },
-        ]);
+        return {
+          result: ValidationOutcome.fail<unknown>([
+            { message: "Invalid JSON payload in request body" },
+          ]),
+          allowBodyCoercion: false,
+        };
       }
     }
 
-    if (contentType.includes("application/x-www-form-urlencoded")) {
-      const textRes = await readBoundedText(request, adapter, maxBodySize, true);
-      if (!textRes.ok) return textRes.failure;
-      const parseQuery = adapter ? adapter.parseQuery.bind(adapter) : parseFastQueryString;
-      return ValidationOutcome.ok<unknown>(
-        textRes.text.length > 0 ? parseQuery(textRes.text) : EMPTY_RECORD,
-      );
+    if (ct.kind === "urlencoded") {
+      let rawText: string;
+      if (hasSafeContentLength) {
+        rawText =
+          parsedContentLength === 0
+            ? ""
+            : adapter?.readText
+              ? await adapter.readText(request)
+              : await request.text();
+      } else {
+        const textRes = await readBoundedText(request, adapter, maxBodySize, true);
+        if (!textRes.ok) {
+          return { result: textRes.failure, allowBodyCoercion: true };
+        }
+        rawText = textRes.text;
+      }
+      const parsed =
+        rawText.length > 0
+          ? adapter
+            ? adapter.parseQuery(rawText)
+            : parseFastQueryString(rawText)
+          : EMPTY_RECORD;
+      return { result: ValidationOutcome.ok<unknown>(parsed), allowBodyCoercion: true };
     }
 
-    if (contentType.includes("multipart/form-data")) {
+    if (ct.kind === "multipart") {
       const formData =
-        request.body != null && Number.isFinite(maxBodySize)
+        request.body != null && Number.isFinite(maxBodySize) && !hasSafeContentLength
           ? await new Response(createBoundedStream(request.body, maxBodySize), {
               headers: request.headers,
             }).formData()
@@ -288,34 +379,64 @@ export async function parseRequestBody(
           out[key] = value;
         }
       });
-      return ValidationOutcome.ok<unknown>(out);
+      return { result: ValidationOutcome.ok<unknown>(out), allowBodyCoercion: true };
     }
 
-    if (contentType.startsWith("text/")) {
+    if (ct.kind === "text") {
+      if (hasSafeContentLength) {
+        const rawText = parsedContentLength === 0 ? "" : await request.text();
+        return { result: ValidationOutcome.ok<unknown>(rawText), allowBodyCoercion: false };
+      }
       const textRes = await readBoundedText(request, adapter, maxBodySize, false);
-      if (!textRes.ok) return textRes.failure;
-      return ValidationOutcome.ok<unknown>(textRes.text);
+      if (!textRes.ok) {
+        return { result: textRes.failure, allowBodyCoercion: false };
+      }
+      return { result: ValidationOutcome.ok<unknown>(textRes.text), allowBodyCoercion: false };
     }
 
-    if (request.body != null && Number.isFinite(maxBodySize)) {
+    if (request.body != null && Number.isFinite(maxBodySize) && !hasSafeContentLength) {
       const bytes = await readBoundedStreamBytes(request.body, maxBodySize);
-      if (bytes === null) return bodySizeLimitFailure(maxBodySize);
-      return ValidationOutcome.ok<unknown>(
-        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-      );
+      if (bytes === null) {
+        return { result: bodySizeLimitFailure(maxBodySize), allowBodyCoercion: false };
+      }
+      return {
+        result: ValidationOutcome.ok<unknown>(
+          bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+        ),
+        allowBodyCoercion: false,
+      };
     }
 
     const buffer = await request.arrayBuffer();
     if (buffer.byteLength > maxBodySize) {
-      return bodySizeLimitFailure(maxBodySize);
+      return { result: bodySizeLimitFailure(maxBodySize), allowBodyCoercion: false };
     }
-    return ValidationOutcome.ok<unknown>(buffer);
+    return { result: ValidationOutcome.ok<unknown>(buffer), allowBodyCoercion: false };
   } catch (err) {
     if (err === BODY_TOO_LARGE_ERROR) {
-      return bodySizeLimitFailure(maxBodySize);
+      return { result: bodySizeLimitFailure(maxBodySize), allowBodyCoercion: ct.allowCoercion };
     }
-    return ValidationOutcome.fail<unknown>([
-      { message: "Failed to read request body stream" },
-    ]);
+    return {
+      result: ValidationOutcome.fail<unknown>([
+        { message: "Failed to read request body stream" },
+      ]),
+      allowBodyCoercion: ct.allowCoercion,
+    };
   }
+}
+
+/**
+ * Decodes a `Request` payload according to its `Content-Type` header:
+ * - `application/json` or `*+json`: parsed JSON (malformed JSON returns a clean validation failure)
+ * - `application/x-www-form-urlencoded`: parsed query record with primitive coercion
+ * - `multipart/form-data`: plain object of form fields and `File` entries
+ * - `text/*`: raw string
+ * - fallback: `ArrayBuffer`
+ */
+export async function parseRequestBody(
+  request: Request,
+  adapter?: RuntimeAdapter,
+  maxBodySize: number = DEFAULT_MAX_BODY_SIZE,
+): Promise<ValidationResult<unknown>> {
+  return (await parseRequestBodyWithMeta(request, adapter, maxBodySize)).result;
 }

@@ -33,9 +33,7 @@ export function resolveRuntimeAdapter(
   if (adapter === "standard") {
     return standardAdapter;
   }
-  if (
-    typeof (globalThis as { Bun?: { fastQuery?: unknown } }).Bun?.fastQuery === "function"
-  ) {
+  if (typeof (globalThis as { Bun?: unknown }).Bun !== "undefined") {
     return bunAdapter;
   }
   if (typeof process !== "undefined" && process.versions?.node) {

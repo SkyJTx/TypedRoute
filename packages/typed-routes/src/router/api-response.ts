@@ -204,6 +204,21 @@ export const STATIC_JSON_200_INIT: Readonly<ResponseInit> = Object.freeze({
   headers: STATIC_JSON_HEADERS,
 });
 
+const STATUS_INIT_CACHE: Record<number, Readonly<ResponseInit>> = Object.freeze({
+  200: Object.freeze({ status: 200 }),
+  201: Object.freeze({ status: 201 }),
+  202: Object.freeze({ status: 202 }),
+  400: Object.freeze({ status: 400 }),
+  401: Object.freeze({ status: 401 }),
+  403: Object.freeze({ status: 403 }),
+  404: Object.freeze({ status: 404 }),
+  409: Object.freeze({ status: 409 }),
+  422: Object.freeze({ status: 422 }),
+  500: Object.freeze({ status: 500 }),
+  502: Object.freeze({ status: 502 }),
+  503: Object.freeze({ status: 503 }),
+});
+
 /**
  * Extended ResponseInit for `json()` allowing an optional validator schema attachment.
  */
@@ -220,22 +235,27 @@ export function json<TData, TStatus extends number = 200>(
   data: TData,
   init?: TStatus | JsonResponseInit<TStatus>,
 ): TypedResponse<TData, TStatus> {
-  const serialized = JSON.stringify(data);
-  if (typeof init === "number") {
-    const response = new Response(serialized, {
-      status: init,
-      headers: STATIC_JSON_HEADERS,
-    }) as TypedResponse<TData, TStatus>;
-    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
-      data === undefined ? HAS_NO_BODY : data;
-    return response;
-  }
   if (init === undefined) {
-    const response = new Response(serialized, STATIC_JSON_200_INIT) as TypedResponse<TData, TStatus>;
+    const response = (
+      data === undefined
+        ? new Response(undefined, STATIC_JSON_200_INIT)
+        : Response.json(data)
+    ) as TypedResponse<TData, TStatus>;
     (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
       data === undefined ? HAS_NO_BODY : data;
     return response;
   }
+  if (typeof init === "number") {
+    const response = (
+      data === undefined
+        ? new Response(undefined, { status: init, headers: STATIC_JSON_HEADERS })
+        : Response.json(data, STATUS_INIT_CACHE[init] ?? { status: init })
+    ) as TypedResponse<TData, TStatus>;
+    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
+      data === undefined ? HAS_NO_BODY : data;
+    return response;
+  }
+  const serialized = JSON.stringify(data);
   const status = (init.status ?? 200) as TStatus;
   const headers = init.headers ? new Headers(init.headers) : STATIC_JSON_HEADERS;
   if (headers instanceof Headers && !headers.has("content-type")) {

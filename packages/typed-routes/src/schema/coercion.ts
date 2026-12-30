@@ -17,26 +17,30 @@ function isBooleanString(value: string): boolean {
 }
 
 /**
- * Detects whether a string represents a valid finite number without allocating trimmed substrings.
+ * Parses a string into a finite number in a single pass, returning `NaN` for empty,
+ * whitespace-only, non-numeric, or non-finite values without allocating trimmed substrings.
  */
-function isNumericString(value: string): boolean {
+function tryParseFiniteNumber(value: string): number {
   const len = value.length;
   if (len === 0) {
-    return false;
+    return Number.NaN;
   }
-  let i = 0;
-  while (i < len) {
-    const code = value.charCodeAt(i);
-    if (code !== 32 && code !== 9) {
-      break;
+  const first = value.charCodeAt(0);
+  if (first === 32 || first === 9) {
+    let i = 1;
+    while (i < len) {
+      const code = value.charCodeAt(i);
+      if (code !== 32 && code !== 9) {
+        break;
+      }
+      i++;
     }
-    i++;
+    if (i === len) {
+      return Number.NaN;
+    }
   }
-  if (i === len) {
-    return false;
-  }
-  const num = Number(value);
-  return Number.isFinite(num);
+  const num = +value;
+  return Number.isFinite(num) ? num : Number.NaN;
 }
 
 /**
@@ -47,8 +51,9 @@ export function coercePrimitive(value: unknown): unknown {
     if (isBooleanString(value)) {
       return value === "true";
     }
-    if (isNumericString(value)) {
-      return Number(value);
+    const num = tryParseFiniteNumber(value);
+    if (!Number.isNaN(num)) {
+      return num;
     }
     return value;
   }
@@ -130,7 +135,30 @@ export function parseFastQueryString(searchStr: string): Record<string, unknown>
   }
 
   const result = Object.create(null) as Record<string, string | string[]>;
+  const needsDecode =
+    searchStr.indexOf("%", startOffset) !== -1 || searchStr.indexOf("+", startOffset) !== -1;
   let start = startOffset;
+
+  if (!needsDecode) {
+    while (start < len) {
+      let ampIdx = searchStr.indexOf("&", start);
+      if (ampIdx === -1) {
+        ampIdx = len;
+      }
+
+      const eqIdx = searchStr.indexOf("=", start);
+      if (eqIdx === -1 || eqIdx > ampIdx) {
+        if (ampIdx > start) {
+          appendParam(result, searchStr.slice(start, ampIdx), "");
+        }
+      } else if (eqIdx > start) {
+        appendParam(result, searchStr.slice(start, eqIdx), searchStr.slice(eqIdx + 1, ampIdx));
+      }
+
+      start = ampIdx + 1;
+    }
+    return result;
+  }
 
   while (start < len) {
     let ampIdx = searchStr.indexOf("&", start);
@@ -145,17 +173,15 @@ export function parseFastQueryString(searchStr: string): Record<string, unknown>
         const key = safeDecodeComponent(rawKey);
         appendParam(result, key, "");
       }
-    } else {
-      if (eqIdx > start) {
-        const rawKey = searchStr.slice(start, eqIdx);
-        const rawVal = searchStr.slice(eqIdx + 1, ampIdx);
-        const key = safeDecodeComponent(rawKey);
-        const val =
-          rawVal.indexOf("%") === -1 && rawVal.indexOf("+") === -1
-            ? rawVal
-            : safeDecodeComponent(rawVal.replace(/\+/g, " "));
-        appendParam(result, key, val);
-      }
+    } else if (eqIdx > start) {
+      const rawKey = searchStr.slice(start, eqIdx);
+      const rawVal = searchStr.slice(eqIdx + 1, ampIdx);
+      const key = safeDecodeComponent(rawKey);
+      const val =
+        rawVal.indexOf("%") === -1 && rawVal.indexOf("+") === -1
+          ? rawVal
+          : safeDecodeComponent(rawVal.replace(/\+/g, " "));
+      appendParam(result, key, val);
     }
 
     start = ampIdx + 1;

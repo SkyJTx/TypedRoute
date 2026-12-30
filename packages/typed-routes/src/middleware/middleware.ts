@@ -31,7 +31,7 @@ import {
   HANDLER_FLAG_HAS_RESPONSES_SCHEMA,
 } from "~/debug/inspect";
 import { getAPIHandlerMeta, type CompiledAPIHandlerMeta } from "~/router/api-handler";
-import { HttpError, getTypedResponseBody, json } from "~/router/api-response";
+import { HttpError, getTypedResponseBody } from "~/router/api-response";
 import {
   createOpenAPIHandler,
   type OpenAPIHandlerController,
@@ -58,10 +58,15 @@ import {
   type HttpMethodKey,
 } from "./route-matcher";
 import {
-  parseRequestBody,
+  parseRequestBodyWithMeta,
   parseRequestCookies,
   parseRequestHeaders,
 } from "./request-parsers";
+import {
+  APIRequestEvent,
+  UNSET_EVENT_FIELD,
+  attachLazyHeadersAndCookies,
+} from "./request-event";
 
 export {
   type ParsedUrl,
@@ -170,7 +175,7 @@ function toResponse(result: unknown): Response {
   if (typeof result === "string") {
     return new Response(result);
   }
-  return json(result);
+  return Response.json(result);
 }
 
 
@@ -333,8 +338,6 @@ async function executeHandlerPipeline(
       );
     }
     event.headers = hResult.data;
-  } else if (event.headers === undefined || event.headers === EMPTY_RECORD) {
-    event.headers = parseRequestHeaders(request.headers, adapter);
   }
 
   if ((hFlags & HANDLER_FLAG_HAS_COOKIES_SCHEMA) !== 0 && handlerMeta.compiledCookiesValidator) {
@@ -358,12 +361,14 @@ async function executeHandlerPipeline(
       );
     }
     event.cookies = cResult.data;
-  } else if (event.cookies === undefined || event.cookies === EMPTY_RECORD) {
-    event.cookies = parseRequestCookies(request.headers.get("cookie"));
   }
 
   if ((hFlags & HANDLER_FLAG_HAS_BODY_SCHEMA) !== 0 && handlerMeta.compiledBodyValidator) {
-    const parsedBodyOutcome = await parseRequestBody(request, adapter, options.maxBodySize);
+    const { result: parsedBodyOutcome, allowBodyCoercion } = await parseRequestBodyWithMeta(
+      request,
+      adapter,
+      options.maxBodySize,
+    );
     if (!parsedBodyOutcome.success) {
       return handleValidationFailure(
         "body",
@@ -380,10 +385,6 @@ async function executeHandlerPipeline(
       );
     }
     const rawBody = parsedBodyOutcome.data;
-    const bodyContentType = request.headers.get("content-type")?.toLowerCase() ?? "";
-    const allowBodyCoercion =
-      bodyContentType.includes("application/x-www-form-urlencoded") ||
-      bodyContentType.includes("multipart/form-data");
     const bOutcome = handlerMeta.compiledBodyValidator(rawBody, allowBodyCoercion);
     const bResult = bOutcome instanceof Promise ? await bOutcome : bOutcome;
     if (!bResult.success) {
@@ -403,6 +404,10 @@ async function executeHandlerPipeline(
       );
     }
     event.body = bResult.data;
+  }
+
+  if (!(event instanceof APIRequestEvent)) {
+    attachLazyHeadersAndCookies(event, request, adapter);
   }
 
   if ((hFlags & HANDLER_FLAG_HAS_MIDDLEWARE) !== 0 && handlerMeta.middleware) {
@@ -514,7 +519,7 @@ export function createMiddleware(
       validatedParams = paramsResult.data;
     }
 
-    let validatedSearch: unknown;
+    let validatedSearch: unknown = UNSET_EVENT_FIELD;
     if ((flags & ROUTE_FLAG_HAS_SEARCH_SCHEMA) !== 0 && meta.compiledSearchValidator) {
       rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
       const sOutcome = meta.compiledSearchValidator(rawSearch);
@@ -535,16 +540,13 @@ export function createMiddleware(
         );
       }
       validatedSearch = searchResult.data;
-    } else if (!isValidationOnlyPage) {
-      rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-      validatedSearch = rawSearch;
-    } else {
+    } else if (isValidationOnlyPage) {
       validatedSearch = searchStr
         ? (rawSearch = rawSearch ?? adapter.parseQuery(searchStr))
         : EMPTY_RECORD;
     }
 
-    let validatedHeaders: unknown = EMPTY_RECORD;
+    let validatedHeaders: unknown = UNSET_EVENT_FIELD;
     if ((flags & ROUTE_FLAG_HAS_HEADERS_SCHEMA) !== 0 && meta.compiledHeadersValidator) {
       const rawHeaders = parseRequestHeaders(request.headers, adapter);
       const hOutcome = meta.compiledHeadersValidator(rawHeaders);
@@ -569,7 +571,7 @@ export function createMiddleware(
       validatedHeaders = headersResult.data;
     }
 
-    let validatedCookies: unknown = EMPTY_RECORD;
+    let validatedCookies: unknown = UNSET_EVENT_FIELD;
     if ((flags & ROUTE_FLAG_HAS_COOKIES_SCHEMA) !== 0 && meta.compiledCookiesValidator) {
       const rawCookies = parseRequestCookies(request.headers.get("cookie"));
       const cOutcome = meta.compiledCookiesValidator(rawCookies);
@@ -594,14 +596,37 @@ export function createMiddleware(
       validatedCookies = cookiesResult.data;
     }
 
-    const event = resolveRequestEvent(eventOrRequest, request, getEvent);
-    event.request = request;
-    event.params = validatedParams as Record<string, string>;
-    event.search = validatedSearch;
-    event.headers = validatedHeaders;
-    event.cookies = validatedCookies;
-    if (event.context === undefined) {
-      event.context = EMPTY_RECORD;
+    let event: APIEvent;
+    if (eventOrRequest instanceof Request && !options.getEvent) {
+      event = new APIRequestEvent(
+        request,
+        validatedParams as Record<string, string | undefined>,
+        validatedSearch,
+        searchStr,
+        validatedHeaders,
+        validatedCookies,
+        adapter,
+      ) as unknown as APIEvent;
+    } else {
+      event = resolveRequestEvent(eventOrRequest, request, getEvent);
+      event.request = request;
+      event.params = validatedParams as Record<string, string>;
+      event.search =
+        validatedSearch === UNSET_EVENT_FIELD
+          ? searchStr
+            ? (rawSearch = rawSearch ?? adapter.parseQuery(searchStr))
+            : EMPTY_RECORD
+          : validatedSearch;
+      if (validatedHeaders !== UNSET_EVENT_FIELD) {
+        event.headers = validatedHeaders;
+      }
+      if (validatedCookies !== UNSET_EVENT_FIELD) {
+        event.cookies = validatedCookies;
+      }
+      if (event.context === undefined) {
+        event.context = EMPTY_RECORD;
+      }
+      attachLazyHeadersAndCookies(event, request, adapter);
     }
 
     try {
@@ -628,6 +653,12 @@ export function createMiddleware(
 
       const handlerMeta = getAPIHandlerMeta(handlerFn);
       if (handlerMeta !== undefined) {
+        if (
+          rawSearch === undefined &&
+          (handlerMeta.flags & HANDLER_FLAG_HAS_SEARCH_SCHEMA) !== 0
+        ) {
+          rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
+        }
         const pipelineResponse = await executeHandlerPipeline(
           handlerMeta,
           event,
@@ -650,28 +681,30 @@ export function createMiddleware(
       const result = await handlerFn(event);
 
       if (result !== undefined) {
-        const response = toResponse(result);
         if (
           handlerMeta !== undefined &&
           (handlerMeta.flags & HANDLER_FLAG_HAS_RESPONSES_SCHEMA) !== 0 &&
           handlerMeta.compiledResponseValidators !== undefined
         ) {
-          const responseValidator = handlerMeta.compiledResponseValidators.get(response.status);
+          const responseStatus = result instanceof Response ? result.status : 200;
+          const responseValidator = handlerMeta.compiledResponseValidators.get(responseStatus);
           if (responseValidator !== undefined) {
             let payloadToValidate: unknown = result;
-            const typedBody = getTypedResponseBody(response);
-            if (typedBody.hasBody) {
-              payloadToValidate = typedBody.body;
-            } else if (result instanceof Response) {
-              const ct = response.headers.get("content-type") ?? "";
-              if (ct.includes("application/json") || ct.includes("+json")) {
-                try {
-                  payloadToValidate = await response.clone().json();
-                } catch {
-                  payloadToValidate = undefined;
-                }
+            if (result instanceof Response) {
+              const typedBody = getTypedResponseBody(result);
+              if (typedBody.hasBody) {
+                payloadToValidate = typedBody.body;
               } else {
-                payloadToValidate = await response.clone().text();
+                const ct = result.headers.get("content-type") ?? "";
+                if (ct.includes("application/json") || ct.includes("+json")) {
+                  try {
+                    payloadToValidate = await result.clone().json();
+                  } catch {
+                    payloadToValidate = undefined;
+                  }
+                } else {
+                  payloadToValidate = await result.clone().text();
+                }
               }
             }
             const rOutcome = responseValidator(payloadToValidate);
@@ -694,7 +727,7 @@ export function createMiddleware(
             }
           }
         }
-        return response;
+        return toResponse(result);
       }
     } catch (err) {
       if (err instanceof HttpError) {

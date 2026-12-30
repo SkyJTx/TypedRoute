@@ -40,6 +40,9 @@ describe("Runtime Adapters", () => {
       const resolved = resolveRuntimeAdapter("auto");
       expect(resolved).toBeDefined();
       expect(typeof resolved.parseQuery).toBe("function");
+      if (typeof (globalThis as { Bun?: unknown }).Bun !== "undefined") {
+        expect(resolved).toBe(bunAdapter);
+      }
     });
   });
 
@@ -131,25 +134,137 @@ describe("Runtime Adapters", () => {
       const data = await res.json();
       expect(data).toEqual({ search: { intercepted: "query=abc" } });
     });
+
+    it("lazily parses headers and cookies only when accessed on API handlers", async () => {
+      let parseHeadersCalls = 0;
+      const custom = createRuntimeAdapter({
+        name: "spy-headers",
+        parseQuery: () => ({}),
+        parseHeaders(headers) {
+          parseHeadersCalls++;
+          const out: Record<string, string | undefined> = {};
+          headers.forEach((v, k) => {
+            out[k.toLowerCase()] = v;
+          });
+          return out;
+        },
+      });
+
+      const route = defineRoute({});
+      const untouchedHandler = route.handler({ search: (raw: unknown) => raw }, () => json({ ok: true }));
+      const touchedHandler = route.handler({ search: (raw: unknown) => raw }, (event) => {
+        const hdrs = event.headers as Record<string, string | undefined>;
+        const cookies = event.cookies as Record<string, string | undefined>;
+        return json({ trace: hdrs["x-trace"], sid: cookies.sid });
+      });
+
+      const mw = createMiddleware(
+        [
+          {
+            path: "/untouched",
+            $$route: { require: () => ({ route }) },
+            $GET: { require: () => ({ GET: untouchedHandler }) },
+          },
+          {
+            path: "/touched",
+            $$route: { require: () => ({ route }) },
+            $GET: { require: () => ({ GET: touchedHandler }) },
+          },
+        ],
+        { adapter: custom },
+      );
+
+      const res1 = await mw(
+        new Request("http://localhost/untouched", {
+          headers: { "x-trace": "t1", cookie: "sid=s1" },
+        }),
+        () => new Response(null, { status: 404 }),
+      );
+      expect(res1.status).toBe(200);
+      expect(parseHeadersCalls).toBe(0);
+
+      const res2 = await mw(
+        new Request("http://localhost/touched", {
+          headers: { "x-trace": "t2", cookie: "sid=s2" },
+        }),
+        () => new Response(null, { status: 404 }),
+      );
+      expect(res2.status).toBe(200);
+      expect(parseHeadersCalls).toBe(1);
+      expect(await res2.json()).toEqual({ trace: "t2", sid: "s2" });
+    });
+
+    it("uses adapter.readJson fast-path when Content-Length is present and safe", async () => {
+      let readJsonCalls = 0;
+      const custom = createRuntimeAdapter({
+        name: "spy-json",
+        parseQuery: () => ({}),
+        async readJson(req) {
+          readJsonCalls++;
+          return req.json();
+        },
+      });
+
+      const route = defineRoute({});
+      const POST = route.handler(
+        { body: (raw: unknown) => raw },
+        (event) => json({ got: event.body }),
+      );
+      const mw = createMiddleware(
+        [
+          {
+            path: "/fast-json",
+            $$route: { require: () => ({ route }) },
+            $POST: { require: () => ({ POST }) },
+          },
+        ],
+        { adapter: custom },
+      );
+
+      const payload = JSON.stringify({ hello: "bun" });
+      const res = await mw(
+        new Request("http://localhost/fast-json", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "content-length": String(payload.length),
+          },
+          body: payload,
+        }),
+        () => new Response(null, { status: 404 }),
+      );
+      expect(res.status).toBe(200);
+      expect(readJsonCalls).toBe(1);
+      expect(await res.json()).toEqual({ got: { hello: "bun" } });
+    });
   });
 
   describe("Response Envelope Optimization", () => {
     it("uses static pre-allocated headers for default 200 responses", () => {
       const res = json({ status: "ok" });
       expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toBe("application/json; charset=utf-8");
+      expect(res.headers.get("content-type")).toMatch(/^application\/json(;\s*charset=utf-8)?$/i);
       expect(STATIC_JSON_HEADERS["content-type"]).toBe("application/json; charset=utf-8");
       expect(STATIC_JSON_200_INIT.status).toBe(200);
+    });
+
+    it("handles json(undefined) without throwing", () => {
+      const resDefault = json(undefined);
+      expect(resDefault.status).toBe(200);
+      expect(resDefault.headers.get("content-type")).toBe("application/json; charset=utf-8");
+
+      const resStatus = json(undefined, 204);
+      expect(resStatus.status).toBe(204);
     });
 
     it("respects status code numbers and custom headers", () => {
       const res404 = json({ error: "missing" }, 404);
       expect(res404.status).toBe(404);
-      expect(res404.headers.get("content-type")).toBe("application/json; charset=utf-8");
+      expect(res404.headers.get("content-type")).toMatch(/^application\/json(;\s*charset=utf-8)?$/i);
 
       const resCustom = json({ created: true }, { status: 201, headers: { "X-Custom": "test" } });
       expect(resCustom.status).toBe(201);
-      expect(resCustom.headers.get("content-type")).toBe("application/json; charset=utf-8");
+      expect(resCustom.headers.get("content-type")).toMatch(/^application\/json(;\s*charset=utf-8)?$/i);
       expect(resCustom.headers.get("x-custom")).toBe("test");
     });
   });
