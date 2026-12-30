@@ -6,7 +6,43 @@
 
 import { EMPTY_RECORD, parseFastQueryString } from "~/schema/coercion";
 import { parseRequestHeaders } from "~/middleware/request-parsers";
+import { buildCompiledRouter } from "~/middleware/compiled-router";
+import {
+  createFetchHandlerFromRouter,
+  type FetchHandlerOptions,
+} from "~/middleware/middleware";
+import type { MiddlewareRouteEntry } from "~/types/route-definition";
 import type { RuntimeAdapter } from "./types";
+
+export type BunRouteRequest = Request & {
+  params?: Record<string, string>;
+};
+
+export type BunNativeRouteHandler = (req: BunRouteRequest) => Response | Promise<Response>;
+
+export interface BunServeAdapterResult {
+  readonly routes: Record<string, Record<string, BunNativeRouteHandler>>;
+  readonly fetch: (request: Request) => Response | Promise<Response>;
+}
+
+const RequestContext = Symbol.for("solid.RequestContext");
+
+function defaultBunNotFound(): Response {
+  return new Response("Not Found", { status: 404 });
+}
+
+function getBunScopedEvent(request?: Request) {
+  const store = (
+    globalThis as Record<
+      symbol,
+      { getStore?(): { request: Request; [key: string]: unknown } } | undefined
+    >
+  )[RequestContext]?.getStore?.();
+  if (!store) {
+    return { request: request ?? new Request("http://localhost/") };
+  }
+  return store;
+}
 
 function isForbiddenKey(key: string): boolean {
   return key === "__proto__" || key === "constructor" || key === "prototype";
@@ -92,3 +128,104 @@ export function presetBun(): RuntimeAdapter {
 }
 
 export const bunAdapter: RuntimeAdapter = /* @__PURE__ */ presetBun();
+
+/**
+ * Builds native `Bun.serve({ routes, fetch })` options from a typed route manifest.
+ * Static and standard `:param` HTTP routes are registered directly into Bun's Zig route table
+ * while executing each route's compiled JS dispatcher and handler on every request.
+ * Wildcards, `QUERY`, page routes, non-root `base` paths, trailing slashes, and OpenAPI routes
+ * fall through cleanly to `fetch`.
+ */
+export function toBunServeOptions(
+  routes: readonly MiddlewareRouteEntry[],
+  options: FetchHandlerOptions = {},
+): BunServeAdapterResult {
+  const adapter =
+    typeof options.adapter === "object" && options.adapter !== null
+      ? options.adapter
+      : bunAdapter;
+  const resolvedOptions: FetchHandlerOptions = { ...options, adapter };
+  const getEvent = options.getEvent ?? getBunScopedEvent;
+  const router = buildCompiledRouter(routes, resolvedOptions, adapter, getEvent, true);
+  const fetchHandler = createFetchHandlerFromRouter(router, routes, resolvedOptions);
+  const onNotFound = options.onNotFound;
+
+  const bunRoutes: Record<string, Record<string, BunNativeRouteHandler>> = Object.create(null) as Record<
+    string,
+    Record<string, BunNativeRouteHandler>
+  >;
+
+  const basePath = options.base ?? "/";
+  if (basePath === "/") {
+    let openApiSpecPath: string | undefined;
+    let openApiDocsPath: string | undefined;
+    if (options.openapi !== undefined && options.openapi !== false) {
+      const o = typeof options.openapi === "object" ? options.openapi : {};
+      openApiSpecPath = o.specPath ?? "/openapi.json";
+      openApiDocsPath = o.docsPath ?? "/docs";
+    }
+
+    const entries = router.entries;
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      if (
+        entry.isWildcard ||
+        entry.isPage ||
+        entry.isValidationOnlyPage ||
+        entry.method === "QUERY"
+      ) {
+        continue;
+      }
+      if (
+        entry.normalizedPath === openApiSpecPath ||
+        entry.normalizedPath === openApiDocsPath
+      ) {
+        continue;
+      }
+      let methodMap = bunRoutes[entry.normalizedPath];
+      if (methodMap === undefined) {
+        methodMap = Object.create(null) as Record<string, BunNativeRouteHandler>;
+        bunRoutes[entry.normalizedPath] = methodMap;
+      }
+      const dispatcher = entry.dispatcher;
+      methodMap[entry.method] = onNotFound
+        ? function nativeBunRouteWithNotFound(req: BunRouteRequest): Response | Promise<Response> {
+            const url = req.url;
+            const qIdx = url.indexOf("?");
+            let searchStr = "";
+            if (qIdx !== -1) {
+              const hIdx = url.indexOf("#", qIdx + 1);
+              searchStr = hIdx === -1 ? url.slice(qIdx + 1) : url.slice(qIdx + 1, hIdx);
+            }
+            return dispatcher(
+              req,
+              req,
+              (req.params ?? EMPTY_RECORD) as Record<string, string | undefined>,
+              searchStr,
+              () => onNotFound(req),
+            );
+          }
+        : function nativeBunRoute(req: BunRouteRequest): Response | Promise<Response> {
+            const url = req.url;
+            const qIdx = url.indexOf("?");
+            let searchStr = "";
+            if (qIdx !== -1) {
+              const hIdx = url.indexOf("#", qIdx + 1);
+              searchStr = hIdx === -1 ? url.slice(qIdx + 1) : url.slice(qIdx + 1, hIdx);
+            }
+            return dispatcher(
+              req,
+              req,
+              (req.params ?? EMPTY_RECORD) as Record<string, string | undefined>,
+              searchStr,
+              defaultBunNotFound,
+            );
+          };
+    }
+  }
+
+  return {
+    routes: bunRoutes,
+    fetch: fetchHandler,
+  };
+}

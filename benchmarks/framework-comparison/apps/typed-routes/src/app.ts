@@ -8,10 +8,10 @@ import * as v from "valibot";
 import {
   defineRoute,
   json,
-  createFetchHandler,
+  toBunServeOptions,
   bunAdapter,
   type MiddlewareRouteEntry,
-} from "@skyjt/typed-routes";
+} from "@skyjt/typed-routes/server";
 
 const isRaw = process.env.BENCH_MODE === "raw";
 
@@ -105,4 +105,5 @@ export const routes: MiddlewareRouteEntry[] = [
   },
 ];
 
-export const fetch = createFetchHandler(routes, { adapter: bunAdapter });
+export const bunServeOptions = toBunServeOptions(routes, { adapter: bunAdapter });
+export const fetch = bunServeOptions.fetch;

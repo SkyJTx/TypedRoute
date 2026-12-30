@@ -210,8 +210,15 @@ export {
   standardAdapter,
   presetBun,
   bunAdapter,
+  toBunServeOptions,
+  type BunRouteRequest,
+  type BunNativeRouteHandler,
+  type BunServeAdapterResult,
   presetNode,
   nodeAdapter,
+  createNodeHandler,
+  type NodeIncomingMessageLike,
+  type NodeServerResponseLike,
 } from "./adapters";
 export {
   DEFAULT_MAX_BODY_SIZE,

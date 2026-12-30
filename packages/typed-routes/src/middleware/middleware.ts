@@ -7,10 +7,7 @@
 import type { APIEvent } from "filesystem-routing/api";
 import type { MiddlewareRouteEntry } from "~/types/route-definition";
 import { RouteValidationError } from "~/types/route-definition";
-import {
-  createOpenAPIHandler,
-  type OpenAPIHandlerController,
-} from "~/openapi";
+import type { OpenAPIHandlerController } from "~/openapi";
 import type {
   ApiErrorHandler,
   OpenAPIOptions,
@@ -24,7 +21,7 @@ import {
 import { parseFastUrl, type ParsedUrl } from "./url-scanner";
 import { RouteNodeMeta } from "./route-meta";
 import type { HttpMethod, HttpMethodKey } from "./route-matcher";
-import { buildCompiledRouter } from "./compiled-router";
+import { buildCompiledRouter, type CompiledRouter } from "./compiled-router";
 
 export {
   type ParsedUrl,
@@ -80,7 +77,7 @@ export interface MiddlewareOptions {
   onApiError?: ApiErrorHandler;
   /**
    * Optional OpenAPI 3.1 specification and interactive documentation UI configuration.
-   * When enabled, automatically reflects `TypedResponse` schemas and custom `onValidationError` / `onApiError` handlers.
+   * Loaded lazily via dynamic import only when enabled and requested.
    */
   openapi?: OpenAPIOptions | boolean;
 }
@@ -112,10 +109,16 @@ function defaultNotFound(): Response {
   return new Response("Not Found", { status: 404 });
 }
 
-function initOpenAPI(
+interface LazyOpenAPIState {
+  readonly specPath: string;
+  readonly docsPath: string;
+  getController: () => Promise<OpenAPIHandlerController>;
+}
+
+function createLazyOpenAPIState(
   routes: readonly MiddlewareRouteEntry[],
   options: MiddlewareOptions,
-): OpenAPIHandlerController | undefined {
+): LazyOpenAPIState | undefined {
   if (options.openapi === undefined || options.openapi === false) {
     return undefined;
   }
@@ -127,7 +130,22 @@ function initOpenAPI(
   if (baseOpenApiOptions.onApiError === undefined && options.onApiError !== undefined) {
     baseOpenApiOptions.onApiError = options.onApiError;
   }
-  return createOpenAPIHandler(routes, baseOpenApiOptions);
+  const specPath = baseOpenApiOptions.specPath ?? "/openapi.json";
+  const docsPath = baseOpenApiOptions.docsPath ?? "/docs";
+  let controllerPromise: Promise<OpenAPIHandlerController> | undefined;
+
+  return {
+    specPath,
+    docsPath,
+    getController() {
+      if (controllerPromise === undefined) {
+        controllerPromise = import("~/openapi").then((mod) =>
+          mod.createOpenAPIHandler(routes, baseOpenApiOptions),
+        );
+      }
+      return controllerPromise;
+    },
+  };
 }
 
 /**
@@ -142,10 +160,10 @@ export function createMiddleware(
   const getEvent = options.getEvent ?? getScopedEvent;
   const basePath = options.base ?? "/";
   const adapter = resolveRuntimeAdapter(options.adapter);
-  const openApiController = initOpenAPI(routes, options);
+  const openApi = createLazyOpenAPIState(routes, options);
   const router = buildCompiledRouter(routes, options, adapter, getEvent, false);
 
-  if (openApiController === undefined) {
+  if (openApi === undefined) {
     return function typedRoutesMiddleware(
       eventOrRequest: MiddlewareInput,
       next: MiddlewareNext,
@@ -163,16 +181,16 @@ export function createMiddleware(
     const method = request.method;
     if (method === "GET" || method === "HEAD") {
       const parsedUrl = parseFastUrl(request.url, basePath);
-      if (
-        parsedUrl.pathname === openApiController.specPath ||
-        parsedUrl.pathname === openApiController.docsPath
-      ) {
-        return openApiController.handle(request).then((openApiResponse) => {
-          if (openApiResponse !== undefined) {
-            return openApiResponse;
-          }
-          return router.dispatch(eventOrRequest, request, next);
-        });
+      if (parsedUrl.pathname === openApi.specPath || parsedUrl.pathname === openApi.docsPath) {
+        return openApi
+          .getController()
+          .then((ctrl) => ctrl.handle(request))
+          .then((openApiResponse) => {
+            if (openApiResponse !== undefined) {
+              return openApiResponse;
+            }
+            return router.dispatch(eventOrRequest, request, next);
+          });
       }
     }
     return router.dispatch(eventOrRequest, request, next);
@@ -180,22 +198,19 @@ export function createMiddleware(
 }
 
 /**
- * Creates a standalone sync-first Web `fetch` handler `(request: Request) => Response | Promise<Response>`
- * optimized for Bun, Deno, Cloudflare Workers, and standalone servers.
- * Skips `MiddlewareInput` union checks and `globalThis[RequestContext]` lookups on the hot path.
+ * Wraps an already-compiled router into a standalone sync-first Web `fetch` handler,
+ * avoiding duplicate route/JIT compilation when sharing a router with native adapters.
  */
-export function createFetchHandler(
+export function createFetchHandlerFromRouter(
+  router: CompiledRouter,
   routes: readonly MiddlewareRouteEntry[],
   options: FetchHandlerOptions = {},
 ): (request: Request) => Response | Promise<Response> {
-  const getEvent = options.getEvent ?? getScopedEvent;
   const basePath = options.base ?? "/";
-  const adapter = resolveRuntimeAdapter(options.adapter);
-  const openApiController = initOpenAPI(routes, options);
-  const router = buildCompiledRouter(routes, options, adapter, getEvent, true);
+  const openApi = createLazyOpenAPIState(routes, options);
   const onNotFound = options.onNotFound;
 
-  if (openApiController === undefined) {
+  if (openApi === undefined) {
     if (onNotFound === undefined) {
       return function typedRoutesFetch(request: Request): Response | Promise<Response> {
         return router.dispatchFetch(request, defaultNotFound);
@@ -214,18 +229,33 @@ export function createFetchHandler(
     const method = request.method;
     if (method === "GET" || method === "HEAD") {
       const parsedUrl = parseFastUrl(request.url, basePath);
-      if (
-        parsedUrl.pathname === openApiController.specPath ||
-        parsedUrl.pathname === openApiController.docsPath
-      ) {
-        return openApiController.handle(request).then((openApiResponse) => {
-          if (openApiResponse !== undefined) {
-            return openApiResponse;
-          }
-          return router.dispatchFetch(request, dispatchNotFound(request));
-        });
+      if (parsedUrl.pathname === openApi.specPath || parsedUrl.pathname === openApi.docsPath) {
+        return openApi
+          .getController()
+          .then((ctrl) => ctrl.handle(request))
+          .then((openApiResponse) => {
+            if (openApiResponse !== undefined) {
+              return openApiResponse;
+            }
+            return router.dispatchFetch(request, dispatchNotFound(request));
+          });
       }
     }
     return router.dispatchFetch(request, dispatchNotFound(request));
   };
+}
+
+/**
+ * Creates a standalone sync-first Web `fetch` handler `(request: Request) => Response | Promise<Response>`
+ * optimized for Bun, Deno, Cloudflare Workers, and standalone servers.
+ * Skips `MiddlewareInput` union checks and `globalThis[RequestContext]` lookups on the hot path.
+ */
+export function createFetchHandler(
+  routes: readonly MiddlewareRouteEntry[],
+  options: FetchHandlerOptions = {},
+): (request: Request) => Response | Promise<Response> {
+  const getEvent = options.getEvent ?? getScopedEvent;
+  const adapter = resolveRuntimeAdapter(options.adapter);
+  const router = buildCompiledRouter(routes, options, adapter, getEvent, true);
+  return createFetchHandlerFromRouter(router, routes, options);
 }

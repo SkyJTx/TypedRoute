@@ -9,6 +9,11 @@ import { defineConfig } from "tsdown";
 export default defineConfig({
   entry: {
     index: "src/index.ts",
+    server: "src/server.ts",
+    "openapi/index": "src/openapi/index.ts",
+    "client/index": "src/client/request-client.ts",
+    "adapters/bun": "src/adapters/bun.ts",
+    "adapters/node": "src/adapters/node.ts",
     "vite/index": "src/vite/index.ts",
   },
   alias: {

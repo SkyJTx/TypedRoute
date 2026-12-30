@@ -4,16 +4,16 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { fetch } from "./app";
+import { bunServeOptions } from "./app";
 
 const port = Number(process.env.PORT || 3333);
 const host = "127.0.0.1";
 
 console.log(`READY: @skyjt/typed-routes on http://${host}:${port}`);
 
-// Idiomatic Bun server binding for typed-routes middleware
+// Idiomatic native Bun server binding for typed-routes (Zig route table + compiled JS dispatchers)
 export default {
   port,
   hostname: host,
-  fetch,
+  ...bunServeOptions,
 };

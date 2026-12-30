@@ -6,13 +6,39 @@
 
 import type { RuntimeAdapter, RuntimeAdapterPreset } from "./types";
 import { presetStandard, standardAdapter } from "./standard";
-import { presetBun, bunAdapter } from "./bun";
-import { presetNode, nodeAdapter } from "./node";
+import {
+  presetBun,
+  bunAdapter,
+  toBunServeOptions,
+  type BunRouteRequest,
+  type BunNativeRouteHandler,
+  type BunServeAdapterResult,
+} from "./bun";
+import {
+  presetNode,
+  nodeAdapter,
+  createNodeHandler,
+  type NodeIncomingMessageLike,
+  type NodeServerResponseLike,
+} from "./node";
 
 export type { RuntimeAdapter, RuntimeAdapterPreset };
 export { presetStandard, standardAdapter };
-export { presetBun, bunAdapter };
-export { presetNode, nodeAdapter };
+export {
+  presetBun,
+  bunAdapter,
+  toBunServeOptions,
+  type BunRouteRequest,
+  type BunNativeRouteHandler,
+  type BunServeAdapterResult,
+};
+export {
+  presetNode,
+  nodeAdapter,
+  createNodeHandler,
+  type NodeIncomingMessageLike,
+  type NodeServerResponseLike,
+};
 
 export function createRuntimeAdapter(definition: RuntimeAdapter): RuntimeAdapter {
   return Object.freeze({ ...definition });
