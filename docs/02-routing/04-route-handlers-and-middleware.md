@@ -223,7 +223,15 @@ export const middleware = createMiddleware(routes, {
 - **`"bun"` (`presetBun()` / `bunAdapter`)**: Utilizes `headers.toJSON()` for fast native header map extraction and native C++ body streams while avoiding JavaScript `ReadableStream` wrapper allocations.
 - **`"node"` (`presetNode()` / `nodeAdapter`)**: Utilizes `"node:querystring"` with prototype pollution defense and `"node:stream/consumers"` for streaming body consumption.
 - **`"standard"` (`presetStandard()` / `standardAdapter`)**: Universal pure-TypeScript web-standard implementation for Cloudflare Workers, Deno, and standards-compliant runtimes.
-- **Automatic Detection (default)**: When omitted, `createMiddleware` inspects the environment and automatically resolves to Bun, Node, or Standard fallback.
+- **Automatic Detection (default)**: When omitted, `createMiddleware` checks `globalThis.Bun !== undefined` first, then `process.versions.node`, falling back to `standardAdapter`.
+
+### Native Server Entrypoints & Lean Subpath Import
+
+For standalone servers and minimal startup memory footprint, import from `@skyjt/typed-routes/server`:
+
+- **`createFetchHandler(routes, options)`**: Standalone sync-first Web `fetch` handler with optional `onNotFound` callback (skips `MiddlewareInput` union checks and `RequestContext` lookups).
+- **`toBunServeOptions(routes, options)`**: Builds `Bun.serve({ routes, fetch })` options from a single compiled router, registering static and `:param` routes into Bun's Zig route table with clean `fetch` fallback for wildcards, `QUERY`, page routes, trailing slashes, non-root `base`, and OpenAPI endpoints.
+- **`createNodeHandler(routes, options)`**: Returns a Node.js `http.createServer` request listener backed by `nodeAdapter` with `maxBodySize` enforcement across `Content-Length` headers and chunked streams (`413 Payload Too Large`).
 
 ### Custom Adapters
 
@@ -241,14 +249,14 @@ const customAdapter = createRuntimeAdapter({
 export const middleware = createMiddleware(routes, { adapter: customAdapter });
 ```
 
-### Static Zero-Allocation Response Envelopes
+### Static Zero-Allocation Response Envelopes, Lazy Events, & JIT Schemas
 
 To eliminate garbage collection pressure on high-throughput JSON routes, `@skyjt/typed-routes` exports pre-allocated, frozen response headers:
 
 - `STATIC_JSON_HEADERS`: Frozen `Headers` with `content-type: application/json; charset=utf-8`.
 - `STATIC_JSON_200_INIT`: Frozen `ResponseInit` `{ status: 200, headers: STATIC_JSON_HEADERS }`.
 
-When returning plain objects from handlers, `json(result)` and `toResponse(result)` automatically use `STATIC_JSON_200_INIT` with `new Response(JSON.stringify(data), STATIC_JSON_200_INIT)` for default 200 responses, bypassing options object and header map allocations entirely.
+On default and numeric-status calls, `json()` uses native `Response.json()` backed by cached frozen `ResponseInit` envelopes (falling back to `undefined` for non-JSON-serializable values like `undefined`). Combined with the monomorphic lazy `APIRequestEvent` (`search`, `headers`, and `cookies` parsed only when accessed) and optimistic JIT compilation for pure Valibot and Zod v3/v4 schemas (single-pass query parsing/coercion, strict JSON body checks, and closed-object JSON serialization with exact slow-path error fallback), hot routes execute synchronously with minimal allocations.
 
 ### Safe Redirects (`redirect`) & Payload Limits (`DEFAULT_MAX_BODY_SIZE`)
 
@@ -259,7 +267,7 @@ When returning plain objects from handlers, `json(result)` and `toResponse(resul
 
 ## 7. OpenAPI 3.1 Specification, Interactive UI & Dynamic Error Reflection
 
-Enable OpenAPI 3.1.0 generation and interactive documentation UI directly in `createMiddleware` via `options.openapi`, or standalone via `generateOpenAPISpec` and `createOpenAPIHandler`:
+Enable OpenAPI 3.1.0 generation and interactive documentation UI directly in `createMiddleware` via `options.openapi` (loaded lazily via dynamic `import()` so OpenAPI code-splits out of startup until first requested), or standalone via `generateOpenAPISpec` and `createOpenAPIHandler` (`@skyjt/typed-routes/openapi`):
 
 ```ts
 // src/middleware.ts
@@ -269,7 +277,7 @@ import { createMiddleware } from "@skyjt/typed-routes-solid";
 export const apiMiddleware = createMiddleware(routes, {
   base: "/",
   openapi: {
-    path: "/openapi.json",
+    specPath: "/openapi.json",
     docsPath: "/docs",
     ui: "scalar", // "scalar" | "swagger" | "redoc" | "elements" | CustomOpenAPIUIRenderer | false
     info: {

@@ -1,6 +1,6 @@
 # `@skyjt/typed-routes-solid`
 
-> SolidJS 2.0 and `@solidjs/router` adapter for [`@skyjt/typed-routes`](../typed-routes), providing end-to-end compile-time typed routing, scheme-sanitized local & cross-app navigation (`<Link>` with automatic `noopener noreferrer` on `_blank`, `useNavigate`, `paths`), reactive `RouteAccessorTuple` parameter validation (`[params, paramsError]`), method-scoped API handlers (`body`, `headers`, `cookies`, `use`, `responses`, `openapi`) with bounded `maxBodySize` ingestion, OpenAPI 3.1 documentation, and the End-to-End Type Safety `[data, error]` Request Client (`createClient`) powered by [`filesystem-routing`](https://www.npmjs.com/package/filesystem-routing).
+> SolidJS 2.0 and `@solidjs/router` adapter for [`@skyjt/typed-routes`](../typed-routes), providing end-to-end compile-time typed routing, scheme-sanitized local & cross-app navigation (`<Link>` with automatic `noopener noreferrer` on `_blank`, `useNavigate`, `paths`), reactive `RouteAccessorTuple` parameter validation (`[params, paramsError]`), method-scoped API handlers (`body`, `headers`, `cookies`, `use`, `responses`, `openapi`) with bounded `maxBodySize` ingestion, sync-first `createMiddleware` & `createFetchHandler`, native server & runtime adapters (`toBunServeOptions`, `createNodeHandler`, `bunAdapter`, `nodeAdapter`, `standardAdapter`), lazy code-split OpenAPI 3.1 documentation, and the End-to-End Type Safety `[data, error]` Request Client (`createClient`) powered by [`filesystem-routing`](https://www.npmjs.com/package/filesystem-routing).
 
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-blue.svg)](LICENSE)
 
@@ -105,6 +105,8 @@ export async function fetchUserById(id: number) {
 
 ### 4. Server Middleware with OpenAPI 3.1 & Scalar UI (`src/middleware.ts`)
 
+`createFetchHandler`, `toBunServeOptions`, `createNodeHandler`, and runtime adapter helpers (`presetBun`, `presetNode`, `presetStandard`, `createRuntimeAdapter`, `resolveRuntimeAdapter`) are also re-exported directly from `@skyjt/typed-routes-solid`.
+
 ```ts
 import routes from "virtual:file-routes";
 import { createMiddleware } from "@skyjt/typed-routes-solid";
@@ -117,7 +119,7 @@ export default createMiddleware(routes, {
       title: "TypedRoute Solid API",
       version: "1.0.0",
     },
-    ui: "scalar", // Serves interactive Scalar API Reference at GET /docs and spec at GET /openapi.json
+    ui: "scalar", // Lazily loads OpenAPI chunk to serve Scalar API Reference at GET /docs and spec at GET /openapi.json
   },
 });
 ```

@@ -1,6 +1,6 @@
 # `@skyjt/typed-routes`
 
-> Framework-agnostic compile-time typed routes, sync/async Universal Schema validation (`StandardSchemaV1`, Valibot, Zod, custom parsers), local & cross-app URL path building (`buildUrl`, `createPaths`), method-scoped `route.handler(config, fn)` API builders (`body`, `headers`, `cookies`, `responses`, `use`, `openapi`), bounded request ingestion (`maxBodySize` / `DEFAULT_MAX_BODY_SIZE`), open-redirect & protocol sanitization, OpenAPI 3.1 specification & interactive UI (`generateOpenAPISpec`, `createOpenAPIHandler`), End-to-End Type Safety `[data, error]` Request Client (`createClient`), RFC 9457 Problem Details (`problem`), runtime adapters (`Bun`, `Node`, `Standard`), and zero-allocation static JSON response envelopes for [`filesystem-routing`](https://www.npmjs.com/package/filesystem-routing).
+> Framework-agnostic compile-time typed routes, sync-first compiled routing (`createMiddleware`, `createFetchHandler`), optimistic JIT schema validation & closed-object JSON serialization (Valibot & Zod), sync/async Universal Schema validation (`StandardSchemaV1`, custom parsers), local & cross-app URL path building (`buildUrl`, `createPaths`), method-scoped `route.handler(config, fn)` API builders (`body`, `headers`, `cookies`, `responses`, `use`, `openapi`), bounded request ingestion (`maxBodySize` / `DEFAULT_MAX_BODY_SIZE`), open-redirect & protocol sanitization, lazy code-split OpenAPI 3.1 specification & interactive UI (`generateOpenAPISpec`, `createOpenAPIHandler`), End-to-End Type Safety `[data, error]` Request Client (`createClient`), RFC 9457 Problem Details (`problem`), native server & runtime adapters (`toBunServeOptions`, `createNodeHandler`, `Bun`, `Node`, `Standard`), modular subpath exports, and zero-allocation static JSON response envelopes for [`filesystem-routing`](https://www.npmjs.com/package/filesystem-routing).
 
 [![License: MPL 2.0](https://img.shields.io/badge/License-MPL_2.0-blue.svg)](LICENSE)
 
@@ -112,7 +112,7 @@ export const apiMiddleware = createMiddleware(routes, {
   adapter: "bun", // or "node", "standard", or custom RuntimeAdapter (auto-detected by default)
   maxBodySize: 1_048_576, // 1 MiB ceiling (default: DEFAULT_MAX_BODY_SIZE)
   openapi: {
-    path: "/openapi.json",
+    specPath: "/openapi.json",
     docsPath: "/docs",
     ui: "scalar", // "scalar" | "swagger" | "redoc" | "elements" | CustomOpenAPIUIRenderer | false
     info: {
@@ -125,7 +125,36 @@ export const apiMiddleware = createMiddleware(routes, {
 });
 ```
 
-### 3. End-to-End Type Safety `[data, error]` Request Client (`createClient`)
+### 3. Standalone Fetch Handler & Native Server Adapters (`@skyjt/typed-routes/server`)
+
+For minimal startup memory footprint, import the lean server runtime from `@skyjt/typed-routes/server` (excludes OpenAPI generation, documentation UI templates, request client, and URL builder utilities). OpenAPI routes configured via `options.openapi` are loaded lazily via dynamic `import()`.
+
+```ts
+import http from "node:http";
+import routes from "virtual:file-routes";
+import {
+  createFetchHandler,
+  createNodeHandler,
+  toBunServeOptions,
+} from "@skyjt/typed-routes/server";
+
+// Standalone Web Fetch handler (Bun, Deno, Cloudflare Workers)
+export const fetch = createFetchHandler(routes, {
+  onNotFound: () => Response.json({ error: "Not Found" }, { status: 404 }),
+});
+
+// Native Bun.serve({ routes, fetch }) binding (Zig route table + compiled JS dispatchers)
+export default {
+  port: 3000,
+  ...toBunServeOptions(routes),
+};
+
+// Native Node.js http.createServer binding (enforces maxBodySize on headers & streams)
+const server = http.createServer(createNodeHandler(routes));
+server.listen(3000);
+```
+
+### 4. End-to-End Type Safety `[data, error]` Request Client (`createClient`)
 
 ```ts
 import type routes from "virtual:file-routes";
@@ -146,7 +175,7 @@ if (error) {
 }
 ```
 
-### 4. Standalone Local & Cross-App Typed Paths (`createPaths`)
+### 5. Standalone Local & Cross-App Typed Paths (`createPaths`)
 
 ```ts
 import type mainRoutes from "virtual:file-routes";
@@ -167,6 +196,20 @@ const externalHref = paths.build("docs", "/guides/:slug", {
   params: { slug: "getting-started" },
 });
 ```
+
+---
+
+## Subpath Exports
+
+| Subpath | Purpose |
+| :--- | :--- |
+| `@skyjt/typed-routes` | Full framework-agnostic package (routing core, middleware, adapters, OpenAPI, client, path builder, debug utilities). |
+| `@skyjt/typed-routes/server` | Lean server runtime (`defineRoute`, `createMiddleware`, `createFetchHandler`, `toBunServeOptions`, `createNodeHandler`, response helpers, parsers) without OpenAPI, UI templates, request client, or URL builder. |
+| `@skyjt/typed-routes/openapi` | Standalone OpenAPI 3.1 generator, JSON Schema converter, error contract reflection, and interactive UI renderer. |
+| `@skyjt/typed-routes/client` | End-to-End Type Safety `[data, error]` Request Client (`createClient`) and RFC 9457 `normalizeProblemDetails`. |
+| `@skyjt/typed-routes/adapters/bun` | Bun runtime adapter (`presetBun`, `bunAdapter`) and native `toBunServeOptions` helper. |
+| `@skyjt/typed-routes/adapters/node` | Node.js runtime adapter (`presetNode`, `nodeAdapter`) and `createNodeHandler` listener. |
+| `@skyjt/typed-routes/vite` | Vite plugin for `filesystem-routing` manifest and type generation. |
 
 ---
 

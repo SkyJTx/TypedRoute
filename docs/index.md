@@ -45,7 +45,7 @@ Detailed reference specifications for components, file conventions, functions, a
 ### Functions
 
 - **[`defineRoute`](./03-api-reference/03-functions/define-route.md)** — Declare route schemas, preloading, validation error telemetry, reactive hooks, and typed API handlers.
-- **[`createMiddleware`](./03-api-reference/03-functions/create-middleware.md)** — Server fetch middleware for API dispatch, schema validation, OpenAPI 3.1 serving, RFC 9457 Problem Details, and `isPage` error routing.
+- **[`createMiddleware`, `createFetchHandler`, & Server Adapters](./03-api-reference/03-functions/create-middleware.md)** — Sync-first compiled router middleware, standalone Fetch handler, native `toBunServeOptions` / `createNodeHandler` adapters, lazy OpenAPI 3.1 serving, RFC 9457 Problem Details, subpath exports, and `isPage` error routing.
 - **[`createRouter` & `interceptFileRoutes`](./03-api-reference/03-functions/create-router.md)** — Initialize the SolidJS router, configure cross-app targets, and bind validation providers to the route manifest.
 - **[`useNavigate`, `createPaths`, `createClient`, `buildUrl`, & `validateData`](./03-api-reference/03-functions/use-navigate-and-paths.md)** — Programmatic local/cross-app navigation, URL serialization, End-to-End Type Safety `[data, error]` Request Client, and Universal Schema validation utilities.
 

@@ -10,8 +10,8 @@
 
 | Package | Version | Description |
 | :--- | :--- | :--- |
-| **[`@skyjt/typed-routes`](./packages/typed-routes)** | `0.9.1` | Framework-agnostic routing core: sync/async schema validation (`StandardSchemaV1`, Valibot, Zod), path & cross-app URL builder (`buildUrl`, `createPaths`), `route.handler(config, fn)` (`body`, `headers`, `cookies`, `responses`, `use`, `openapi`), bounded request parsing (`maxBodySize`, `DEFAULT_MAX_BODY_SIZE`), OpenAPI 3.1 generator & interactive UI (`generateOpenAPISpec`, `createOpenAPIHandler`), End-to-End Type Safety `[data, error]` Request Client (`createClient`), RFC 9457 Problem Details (`problem`), runtime adapters (`bun`, `node`, `standard`), `createMiddleware`, and Vite plugin. |
-| **[`@skyjt/typed-routes-solid`](./packages/typed-routes-solid)** | `0.7.1` | SolidJS 2.0 and `@solidjs/router` adapter: `createRouter` (with cross-app `apps` config), `interceptFileRoutes`, reactive `defineRoute` with `RouteAccessorTuple` accessors (`useParams`, `useSearch`), scheme-sanitized local & cross-app `<Link>` and `useNavigate`, `createClient`, OpenAPI 3.1 helpers, and Solid SSR Vite plugin. |
+| **[`@skyjt/typed-routes`](./packages/typed-routes)** | `0.10.0` | Framework-agnostic routing core: sync-first compiled router (`createMiddleware`, `createFetchHandler`), optimistic JIT schema compilation & JSON serialization (Valibot, Zod), sync/async schema validation (`StandardSchemaV1`), path & cross-app URL builder (`buildUrl`, `createPaths`), `route.handler(config, fn)` (`body`, `headers`, `cookies`, `responses`, `use`, `openapi`), bounded request parsing (`maxBodySize`, `DEFAULT_MAX_BODY_SIZE`), lazy OpenAPI 3.1 generator & interactive UI (`generateOpenAPISpec`, `createOpenAPIHandler`), End-to-End Type Safety `[data, error]` Request Client (`createClient`), RFC 9457 Problem Details (`problem`), native server & runtime adapters (`toBunServeOptions`, `createNodeHandler`, `bun`, `node`, `standard`), modular subpath exports (`/server`, `/openapi`, `/client`, `/adapters/bun`, `/adapters/node`, `/vite`), and Vite plugin. |
+| **[`@skyjt/typed-routes-solid`](./packages/typed-routes-solid)** | `0.8.0` | SolidJS 2.0 and `@solidjs/router` adapter: `createRouter` (with cross-app `apps` config), `interceptFileRoutes`, reactive `defineRoute` with `RouteAccessorTuple` accessors (`useParams`, `useSearch`), scheme-sanitized local & cross-app `<Link>` and `useNavigate`, `createClient`, `createFetchHandler`, `toBunServeOptions`, `createNodeHandler`, runtime adapter re-exports, OpenAPI 3.1 helpers, and Solid SSR Vite plugin. |
 
 ---
 
@@ -31,7 +31,7 @@ Browse the full documentation and API Reference in [`./docs`](./docs/index.md):
   - [Components: `<Link>`](./docs/03-api-reference/01-components/link.md)
   - [File Conventions: Route File Exports](./docs/03-api-reference/02-file-conventions/route-file-exports.md)
   - [Functions: `defineRoute`](./docs/03-api-reference/03-functions/define-route.md)
-  - [Functions: `createMiddleware`](./docs/03-api-reference/03-functions/create-middleware.md)
+  - [Functions: `createMiddleware`, `createFetchHandler`, & Server Adapters](./docs/03-api-reference/03-functions/create-middleware.md)
   - [Functions: `createRouter` & `interceptFileRoutes`](./docs/03-api-reference/03-functions/create-router.md)
   - [Functions: `useNavigate`, `buildUrl`, & `validateData`](./docs/03-api-reference/03-functions/use-navigate-and-paths.md)
   - [Configuration: `routes()` Vite Plugin](./docs/03-api-reference/04-configuration/vite-plugin.md)

@@ -1,6 +1,6 @@
 # `createMiddleware`
 
-`createMiddleware` creates a standard Fetch middleware function that matches incoming HTTP requests against the `virtual:file-routes` manifest, validates `params` and `search` schemas defined via `defineRoute`, dispatches API handlers, and coordinates SSR validation error handling for UI pages.
+`createMiddleware` creates a sync-first Fetch middleware function backed by a zero-dependency compiled router that matches incoming HTTP requests against the `virtual:file-routes` manifest, validates `params`, `search`, `headers`, `cookies`, `body`, and `responses` schemas defined via `defineRoute` / `route.handler`, dispatches API handlers, and coordinates SSR validation error handling for UI pages.
 
 ```ts
 // src/middleware.ts
@@ -38,7 +38,7 @@ export default apiMiddleware;
 function createMiddleware(
   routes: readonly MiddlewareRouteEntry[],
   options?: MiddlewareOptions,
-): (eventOrRequest: MiddlewareInput, next: MiddlewareNext) => Promise<Response>;
+): (eventOrRequest: MiddlewareInput, next: MiddlewareNext) => Response | Promise<Response>;
 ```
 
 ### Parameters
@@ -53,7 +53,7 @@ function createMiddleware(
 | `options.getEvent` | `() => APIEvent` | Solid `RequestContext` store | Custom supplier for the server request event when `createMiddleware` is invoked with a bare `Request` instead of a framework event object. |
 | `options.onValidationError` | `(args: OnValidationErrorArgs) => Response \| Promise<Response \| void> \| void` | `undefined` | Hook invoked when `params`, `search`, `body`, `headers`, `cookies`, or `response` validation fails. Returning a `Response` short-circuits the request chain with that response. |
 | `options.onApiError` | `(args: { error: HttpError; request: Request; event: APIEvent }) => Response \| Promise<Response \| void> \| void` | `defaultOnApiError` | Hook invoked when an `HttpError` is thrown inside a middleware or API handler. Defaults to RFC 9457 `application/problem+json`. |
-| `options.openapi` | `OpenAPIOptions \| boolean` | `undefined` | When configured, automatically mounts `GET /openapi.json` (OpenAPI 3.1.0 spec) and `GET /docs` (interactive Scalar, Swagger, Redoc, Elements, or custom UI) and reflects `onValidationError` / `onApiError` contracts into the OpenAPI specification. |
+| `options.openapi` | `OpenAPIOptions \| boolean` | `undefined` | When configured, automatically mounts `GET /openapi.json` (configurable via `specPath`) and `GET /docs` (configurable via `docsPath`) with interactive Scalar, Swagger, Redoc, Elements, or custom UI, reflecting `onValidationError` / `onApiError` contracts into the OpenAPI 3.1.0 specification. Loaded lazily via dynamic `import()` so OpenAPI code is excluded from startup until first requested. |
 
 #### `onValidationError` Arguments
 
@@ -69,20 +69,49 @@ function createMiddleware(
 
 ### Returns
 
-`createMiddleware` returns an async middleware function `(eventOrRequest: MiddlewareInput, next: MiddlewareNext) => Promise<Response>`:
+`createMiddleware` returns a sync-first middleware function `(eventOrRequest: MiddlewareInput, next: MiddlewareNext) => Response | Promise<Response>` — returning `Response` synchronously whenever validation, middleware hooks, and the matched route handler are synchronous (zero `Promise` or microtask overhead):
 
 - **`eventOrRequest`**: Accepts either a standard Fetch `Request` (Hono, Bun, Cloudflare Workers, Node) or a Solid Start `RequestEvent` (`{ request: Request, locals, response }`).
 - **`next`**: Fallback callback `() => Response | Promise<Response>`. Always invoked with **zero arguments** (`next()`) for compatibility with `@solidjs/vite-plugin` (`start.middleware`).
 
 > **Good to know**:
 >
-> - **Zero-allocation URL parsing & open-redirect sanitization**: Incoming requests are parsed via the internal ASCII scanner (`parseFastUrl`). It strips base prefixes with zero `new URL()` host allocations, normalizes backslashes, and collapses consecutive leading slashes (`//attacker.com` -> `/attacker.com`), safeguarding against protocol-relative Open Redirect attacks before route matching occurs.
-> - **Bounded request body ingestion & strict JSON types**: `parseRequestBody` enforces `options.maxBodySize` (default `DEFAULT_MAX_BODY_SIZE` = `1_048_576` bytes) across `Content-Length` headers, streaming chunk readers, and `multipart/form-data`, and redacts raw stream read exceptions. JSON request bodies enforce strict JSON types without coercing strings (`"42"`) into numbers/booleans, while form-urlencoded and multipart bodies retain primitive coercion.
-> - **How `isPage` is calculated**: Internally, `createMiddleware` builds a `WeakMap<APIHandlerRef, MatchedRouteMetadata>` (`buildMatcherAndMetadata`) during initialization. For each matched route, `isPage` is computed deterministically as:
+> - **Zero-dependency two-tier compiled router**: `createMiddleware` compiles the route manifest into per-method static lookup tables, a zero-split dynamic trie with `maxDepth` disambiguation, shared per-ref module caches across `GET`/`HEAD`, and specialized sync-first per-route dispatchers (with dedicated single-target fast paths for params-only, route-search-only, and JSON body-only routes).
+> - **Optimistic JIT schema compilation & JSON serialization**: Pure Valibot and Zod v3/v4 schemas are optimistically compiled into single-pass validators, flat scalar query string parsers/coercers, strict JSON body validators, and closed-object JSON response serializers. Any unsupported schema feature, CSP restriction (`new Function` unavailable), or validation failure falls back soundly to the exact original validator for deterministic `RouteValidationError` reporting.
+> - **Monomorphic `APIRequestEvent` & lazy parsing**: Standalone/request dispatches construct a monomorphic `APIRequestEvent` with lazy memoized `search`, `headers`, and `cookies` getters so unvalidated handlers skip unused header/cookie/query parsing.
+> - **Zero-allocation URL parsing & open-redirect sanitization**: Incoming requests are scanned with ASCII offsets (`parseFastUrl` / inline fast path). Base prefixes are stripped without `new URL()` host allocations, backslashes are normalized, and consecutive leading slashes (`//attacker.com` -> `/attacker.com`) are collapsed before matching.
+> - **Bounded request body ingestion & `Content-Length` fast-path**: When a valid `Content-Length` header is present without `Transfer-Encoding` and within `options.maxBodySize` (default `DEFAULT_MAX_BODY_SIZE` = `1_048_576` bytes), body parsing takes the native `request.json()` / `request.text()` fast-path; otherwise `parseRequestBody` retains bounded streaming chunk checks and redacts raw stream exceptions. JSON bodies enforce strict JSON types without coercing strings into numbers/booleans, while form-urlencoded and multipart bodies retain primitive coercion.
+> - **How `isPage` is calculated**: Each compiled route entry computes `isPage` deterministically during compilation as:
 >   $$\text{isPage} = (\text{route.page} === \text{true}) \land (\text{request.method} \in \{\text{"GET"}, \text{"HEAD"}\})$$
->   Unlike `filesystem-routing/api`'s internal `createAPIMatcher` (which checks `route.page === true && route.$component !== undefined` and only indexes routes with HTTP handlers), `createMiddleware` tracks `MatchedRouteMetadata` directly without mutating `$component` or executing synthetic handler functions.
 > - **When `isPage` is `true` on validation failure**: If `options.onValidationError` is omitted or returns `void`/`undefined`, `createMiddleware` attaches `event.validationError = error` onto the request event and calls `return next()` so Solid SSR proceeds to render the UI page with validation error tuples (`[undefined, error]`). If `options.onValidationError` returns a `Response` (for example, `Response.redirect(...)`), that response is returned immediately.
-> - **When `isPage` is `false` on validation failure**: If `options.onValidationError` returns `void`/`undefined`, `createMiddleware` automatically returns a `400 Bad Request` JSON response (`{ error: "Validation Failed", target, issues }`).
+> - **When `isPage` is `false` on validation failure**: If `options.onValidationError` returns `void`/`undefined`, `createMiddleware` automatically returns a `400 Bad Request` RFC 9457 Problem Details JSON response (`application/problem+json`).
+
+---
+
+## Related Server Entrypoints & Adapters
+
+### `createFetchHandler(routes, options?: FetchHandlerOptions)`
+
+Standalone sync-first Web `fetch` handler `(request: Request) => Response | Promise<Response>` optimized for Bun, Deno, Cloudflare Workers, and standalone servers. Skips `MiddlewareInput` union checks and `globalThis[RequestContext]` lookups on the hot path, and accepts `options.onNotFound?: (request: Request) => Response | Promise<Response>` (defaults to `404 Not Found`).
+
+### `toBunServeOptions(routes, options?: FetchHandlerOptions)`
+
+Builds native `Bun.serve({ routes, fetch })` options from a single compiled router instance (no duplicate route module evaluation). Static and standard `:param` HTTP routes are promoted directly into Bun's Zig route table while executing each route's compiled JS dispatcher and validators. Wildcards, `QUERY`, page routes, non-root `base` paths, trailing slashes, and OpenAPI endpoints fall through cleanly to `fetch`.
+
+### `createNodeHandler(routes, options?: FetchHandlerOptions)`
+
+Creates a Node.js `http.createServer` request listener `(req, res) => void` backed by the compiled sync-first router and `nodeAdapter`. Enforces `options.maxBodySize` (default `DEFAULT_MAX_BODY_SIZE`) on both `Content-Length` headers and chunked request streams, destroying oversized streams and returning `413 Payload Too Large`.
+
+### Modular Subpath Exports
+
+| Subpath | Contents |
+| :--- | :--- |
+| `@skyjt/typed-routes/server` | Lean server runtime (`createMiddleware`, `createFetchHandler`, `toBunServeOptions`, `createNodeHandler`, `defineRoute`, response helpers, parsers) without OpenAPI, UI templates, client, or URL builder. |
+| `@skyjt/typed-routes/openapi` | Standalone OpenAPI 3.1 generator, JSON Schema converter, and UI renderer. |
+| `@skyjt/typed-routes/client` | `createClient` and `normalizeProblemDetails`. |
+| `@skyjt/typed-routes/adapters/bun` | `presetBun`, `bunAdapter`, and `toBunServeOptions`. |
+| `@skyjt/typed-routes/adapters/node` | `presetNode`, `nodeAdapter`, and `createNodeHandler`. |
+| `@skyjt/typed-routes/vite` | Vite plugin for `filesystem-routing`. |
 
 ---
 
@@ -131,6 +160,7 @@ export default createMiddleware(routes, {
 
 | Version | Changes |
 | :--- | :--- |
+| `v0.10.0` | Replaced runtime `radix3` / `createAPIMatcher` dispatch with a zero-dependency two-tier sync-first compiled router (`Response \| Promise<Response>`), added `createFetchHandler`, optimistic JIT schema compilation & closed-object JSON serialization (Valibot & Zod v3/v4), monomorphic lazy `APIRequestEvent`, `Content-Length` body fast-path, `Response.json()` fast-path in `json()`, native `toBunServeOptions` and `createNodeHandler` adapters (with `maxBodySize` stream limits), lazy dynamic `import()` OpenAPI code-splitting, and lean subpath exports (`/server`, `/openapi`, `/client`, `/adapters/bun`, `/adapters/node`). |
 | `v0.9.1` | Added `options.maxBodySize` (`DEFAULT_MAX_BODY_SIZE = 1_048_576`) streaming DoS limit, safe `URIError`-tolerant query decoding returning `Object.create(null)`, pre-decode cookie key filtering, non-coercing JSON body validation, `__proto__`/`constructor`/`prototype` filtering in `problem()`, and safe `<script>` JSON serialization in Swagger HTML UI. |
 | `v0.9.0` | Added built-in `openapi` option (`generateOpenAPISpec`, `createOpenAPIHandler`, `renderOpenAPIUI`), RFC 9457 Problem Details defaults (`defaultOnValidationError`, `defaultOnApiError`, `problem()`), dynamic OpenAPI error contract reflection, static page route precedence (`UNCONFIGURED_PAGE_REF`), zero-allocation `TYPED_RESPONSE_BODY` symbol tagging, and browser-safe `presetNode` resolution via `process.getBuiltinModule`. |
 | `v0.8.0` | Added pluggable `adapter` option supporting `"bun"`, `"node"`, and `"standard"` runtime presets, custom `RuntimeAdapter` implementations, environment auto-detection, and zero-allocation static response headers. |
