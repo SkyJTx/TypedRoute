@@ -4,7 +4,23 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { stripPathBase } from "filesystem-routing/api";
+/**
+ * Strips a leading path base: `stripPathBase("/app/x", "/app")` -> `/x`.
+ * Inlined here so the hot path has zero runtime dependency on `filesystem-routing/api`.
+ */
+export function stripPathBase(path: string, base: string): string {
+  if (!base || base === "/") {
+    return path;
+  }
+  const normalizedBase = base.endsWith("/") ? base.slice(0, -1) : base;
+  if (path === normalizedBase) {
+    return "/";
+  }
+  if (path.startsWith(`${normalizedBase}/`)) {
+    return path.slice(normalizedBase.length);
+  }
+  return path;
+}
 
 /**
  * Monomorphic URL scan result structure (`pathname`, `searchStr`).
@@ -18,7 +34,7 @@ export interface ParsedUrl {
  * Collapses consecutive leading slashes and neutralizes backslashes to ensure the pathname
  * is strictly origin-relative and immune to protocol-relative Open Redirect attacks (e.g. "//evil.com").
  */
-function sanitizeDirtyPathname(raw: string): string {
+export function sanitizeDirtyPathname(raw: string): string {
   const len = raw.length;
   if (len <= 1) {
     return len === 0 || raw.charCodeAt(0) === 92 ? "/" : raw;

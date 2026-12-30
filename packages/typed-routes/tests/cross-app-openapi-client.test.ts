@@ -534,7 +534,7 @@ describe("End-to-End Type Safety Request Client (createClient)", () => {
       input instanceof Request
         ? input
         : new Request(String(input), init);
-    return mw(req, async () => new Response("Not Found", { status: 404 }));
+    return Promise.resolve(mw(req, async () => new Response("Not Found", { status: 404 })));
   };
 
   it("returns [data, undefined] on successful GET, POST, and DELETE calls with trailing-slash normalization", async () => {

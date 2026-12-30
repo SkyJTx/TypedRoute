@@ -8,7 +8,7 @@ import * as v from "valibot";
 import {
   defineRoute,
   json,
-  createMiddleware,
+  createFetchHandler,
   bunAdapter,
   type MiddlewareRouteEntry,
 } from "@skyjt/typed-routes";
@@ -105,10 +105,4 @@ export const routes: MiddlewareRouteEntry[] = [
   },
 ];
 
-const notFound = () => new Response("Not Found", { status: 404 });
-export const middleware = createMiddleware(routes, { adapter: bunAdapter });
-
-export async function fetch(req: Request): Promise<Response> {
-  const res = await middleware(req, notFound);
-  return (res as Response) ?? notFound();
-}
+export const fetch = createFetchHandler(routes, { adapter: bunAdapter });

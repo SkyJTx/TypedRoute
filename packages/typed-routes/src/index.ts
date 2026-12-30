@@ -192,10 +192,12 @@ export {
   type ParsedUrl,
   RouteNodeMeta,
   createMiddleware,
+  createFetchHandler,
   parseFastUrl,
   type HttpMethod,
   type HttpMethodKey,
   type MiddlewareOptions,
+  type FetchHandlerOptions,
   type MiddlewareInput,
   type MiddlewareNext,
 } from "./middleware/middleware";
