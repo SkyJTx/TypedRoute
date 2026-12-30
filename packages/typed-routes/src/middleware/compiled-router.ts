@@ -33,9 +33,20 @@ import {
   HANDLER_FLAG_HAS_RESPONSES_SCHEMA,
 } from "~/debug/inspect";
 import { getAPIHandlerMeta, type CompiledAPIHandlerMeta } from "~/router/api-handler";
-import { HttpError, getTypedResponseBody } from "~/router/api-response";
-import type { RuntimeAdapter } from "~/adapters";
+import { HttpError, STATIC_JSON_200_INIT, getTypedResponseBody } from "~/router/api-response";
+import {
+  bunAdapter,
+  nodeAdapter,
+  standardAdapter,
+  type RuntimeAdapter,
+} from "~/adapters";
 import type { CompiledAsyncValidator } from "~/schema/validator-adapter";
+import {
+  FAST_VALIDATION_FAIL,
+  tryCompileFastJsonSerializer,
+  tryCompileFastQueryParser,
+  tryCompileFastValidator,
+} from "~/schema/jit-compiler";
 import {
   defaultOnApiError,
   defaultOnValidationError,
@@ -48,6 +59,7 @@ import {
 } from "./route-meta";
 import { toRadixPath, type HttpMethod, type HttpMethodKey } from "./route-matcher";
 import {
+  DEFAULT_MAX_BODY_SIZE,
   parseRequestBodyWithMeta,
   parseRequestCookies,
   parseRequestHeaders,
@@ -757,6 +769,79 @@ function compileSpecializedDispatcher(
       ? handlerMeta.compiledResponseValidators
       : undefined;
 
+  const isBuiltinAdapter =
+    adapter === bunAdapter || adapter === nodeAdapter || adapter === standardAdapter;
+
+  const fastParamsVal =
+    paramsVal !== undefined && config?.params !== undefined
+      ? tryCompileFastValidator(config.params, true)
+      : undefined;
+  const fastRouteQueryParser =
+    isBuiltinAdapter && routeSearchVal !== undefined && config?.search !== undefined
+      ? tryCompileFastQueryParser(config.search)
+      : undefined;
+  const fastRouteSearchVal =
+    routeSearchVal !== undefined && config?.search !== undefined
+      ? tryCompileFastValidator(config.search, true)
+      : undefined;
+  const fastRouteHeadersVal =
+    routeHeadersVal !== undefined && config?.headers !== undefined
+      ? tryCompileFastValidator(config.headers, true)
+      : undefined;
+  const fastRouteCookiesVal =
+    routeCookiesVal !== undefined && config?.cookies !== undefined
+      ? tryCompileFastValidator(config.cookies, true)
+      : undefined;
+
+  const hCfg = handlerMeta?.config;
+  const fastHQueryParser =
+    isBuiltinAdapter && hSearchVal !== undefined && hCfg?.search !== undefined
+      ? tryCompileFastQueryParser(hCfg.search)
+      : undefined;
+  const fastHSearchVal =
+    hSearchVal !== undefined && hCfg?.search !== undefined
+      ? tryCompileFastValidator(hCfg.search, true)
+      : undefined;
+  const fastHHeadersVal =
+    hHeadersVal !== undefined && hCfg?.headers !== undefined
+      ? tryCompileFastValidator(hCfg.headers, true)
+      : undefined;
+  const fastHCookiesVal =
+    hCookiesVal !== undefined && hCfg?.cookies !== undefined
+      ? tryCompileFastValidator(hCfg.cookies, true)
+      : undefined;
+  const fastStrictBodyVal =
+    hBodyVal !== undefined && hCfg?.body !== undefined
+      ? tryCompileFastValidator(hCfg.body, false)
+      : undefined;
+  const fastCoercingBodyVal =
+    hBodyVal !== undefined && hCfg?.body !== undefined
+      ? tryCompileFastValidator(hCfg.body, true)
+      : undefined;
+
+  let fastResponseValidators: Map<number, (input: unknown) => unknown> | undefined;
+  let fastResponseSerializers: Map<number, (data: unknown) => string> | undefined;
+  if (responseValidators !== undefined && hCfg?.responses !== undefined) {
+    for (const [statusKey, schema] of Object.entries(hCfg.responses)) {
+      const code = Number(statusKey);
+      if (Number.isNaN(code) || schema === undefined) continue;
+      const fv = tryCompileFastValidator(schema, false);
+      if (fv !== undefined) {
+        if (fastResponseValidators === undefined) {
+          fastResponseValidators = new Map();
+        }
+        fastResponseValidators.set(code, fv);
+      }
+      const fs = tryCompileFastJsonSerializer(schema);
+      if (fs !== undefined) {
+        if (fastResponseSerializers === undefined) {
+          fastResponseSerializers = new Map();
+        }
+        fastResponseSerializers.set(code, fs);
+      }
+    }
+  }
+
   function validateAndFinalizeResponse(
     result: unknown,
     rawParams: Record<string, string | undefined>,
@@ -776,10 +861,14 @@ function compileSpecializedDispatcher(
     if (responseValidator === undefined) {
       return toResponse(result);
     }
+    const fastRespVal = fastResponseValidators?.get(responseStatus);
 
     if (result instanceof Response) {
       const typedBody = getTypedResponseBody(result);
       if (typedBody.hasBody) {
+        if (fastRespVal !== undefined && fastRespVal(typedBody.body) !== FAST_VALIDATION_FAIL) {
+          return result;
+        }
         const rOutcome = responseValidator(typedBody.body);
         if (isThenable(rOutcome)) {
           return Promise.resolve(rOutcome).then((rResult) => {
@@ -848,6 +937,17 @@ function compileSpecializedDispatcher(
         }
         return result;
       });
+    }
+
+    if (fastRespVal !== undefined) {
+      const fastValidated = fastRespVal(result);
+      if (fastValidated !== FAST_VALIDATION_FAIL) {
+        const fastSerializer = fastResponseSerializers?.get(responseStatus);
+        if (fastSerializer !== undefined && responseStatus === 200 && typeof result === "object" && result !== null) {
+          return new Response(fastSerializer(fastValidated), STATIC_JSON_200_INIT);
+        }
+        return toResponse(result);
+      }
     }
 
     const rOutcome = responseValidator(result);
@@ -1293,24 +1393,51 @@ function compileSpecializedDispatcher(
           );
         }
         const rawBody = parsedBodyOutcome.data;
-        const bRes = await hBodyVal!(rawBody, allowBodyCoercion);
-        if (!bRes.success) {
-          return finalizeValidationFailure(
-            "body",
-            bRes.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawBody },
-          );
+        const fastBody = allowBodyCoercion ? fastCoercingBodyVal : fastStrictBodyVal;
+        if (fastBody !== undefined) {
+          const fastOut = fastBody(rawBody);
+          if (fastOut !== FAST_VALIDATION_FAIL) {
+            event.body = fastOut;
+          } else {
+            const bRes = await hBodyVal!(rawBody, allowBodyCoercion);
+            if (!bRes.success) {
+              return finalizeValidationFailure(
+                "body",
+                bRes.issues ?? [],
+                rawParams,
+                getRawSearch(),
+                config,
+                options,
+                eventOrRequest,
+                request,
+                getEvent,
+                isPage,
+                next,
+                { rawBody },
+              );
+            }
+            event.body = bRes.data;
+          }
+        } else {
+          const bRes = await hBodyVal!(rawBody, allowBodyCoercion);
+          if (!bRes.success) {
+            return finalizeValidationFailure(
+              "body",
+              bRes.issues ?? [],
+              rawParams,
+              getRawSearch(),
+              config,
+              options,
+              eventOrRequest,
+              request,
+              getEvent,
+              isPage,
+              next,
+              { rawBody },
+            );
+          }
+          event.body = bRes.data;
         }
-        event.body = bRes.data;
       } else if (beforeHBody && hBodyVal !== undefined) {
         const { result: parsedBodyOutcome, allowBodyCoercion } =
           await parseRequestBodyWithMeta(request, adapter, options.maxBodySize);
@@ -1330,24 +1457,51 @@ function compileSpecializedDispatcher(
           );
         }
         const rawBody = parsedBodyOutcome.data;
-        const bRes = await hBodyVal(rawBody, allowBodyCoercion);
-        if (!bRes.success) {
-          return finalizeValidationFailure(
-            "body",
-            bRes.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawBody },
-          );
+        const fastBody = allowBodyCoercion ? fastCoercingBodyVal : fastStrictBodyVal;
+        if (fastBody !== undefined) {
+          const fastOut = fastBody(rawBody);
+          if (fastOut !== FAST_VALIDATION_FAIL) {
+            event.body = fastOut;
+          } else {
+            const bRes = await hBodyVal(rawBody, allowBodyCoercion);
+            if (!bRes.success) {
+              return finalizeValidationFailure(
+                "body",
+                bRes.issues ?? [],
+                rawParams,
+                getRawSearch(),
+                config,
+                options,
+                eventOrRequest,
+                request,
+                getEvent,
+                isPage,
+                next,
+                { rawBody },
+              );
+            }
+            event.body = bRes.data;
+          }
+        } else {
+          const bRes = await hBodyVal(rawBody, allowBodyCoercion);
+          if (!bRes.success) {
+            return finalizeValidationFailure(
+              "body",
+              bRes.issues ?? [],
+              rawParams,
+              getRawSearch(),
+              config,
+              options,
+              eventOrRequest,
+              request,
+              getEvent,
+              isPage,
+              next,
+              { rawBody },
+            );
+          }
+          event.body = bRes.data;
         }
-        event.body = bRes.data;
       }
 
       if (stage === "hMw") {
@@ -1375,7 +1529,13 @@ function compileSpecializedDispatcher(
     }
   }
 
-  return function dispatchValidated(eventOrRequest, request, rawParams, searchStr, next) {
+  function dispatchValidated(
+    eventOrRequest: MiddlewareInput,
+    request: Request,
+    rawParams: Record<string, string | undefined>,
+    searchStr: string,
+    next: MiddlewareNext,
+  ): Response | Promise<Response> {
     let validatedParams = rawParams;
     let rawSearch: Record<string, unknown> | undefined;
     let validatedSearch: unknown = UNSET_EVENT_FIELD;
@@ -1383,167 +1543,216 @@ function compileSpecializedDispatcher(
     let validatedCookies: unknown = UNSET_EVENT_FIELD;
 
     if (paramsVal !== undefined) {
-      const pOutcome = paramsVal(rawParams);
-      if (isThenable(pOutcome)) {
-        return continueAsyncFromStage(
-          "params",
-          pOutcome,
-          eventOrRequest,
-          request,
-          rawParams,
-          searchStr,
-          rawSearch,
-          validatedParams,
-          validatedSearch,
-          validatedHeaders,
-          validatedCookies,
-          undefined,
-          undefined,
-          undefined,
-          next,
-        );
+      let fastOk = false;
+      if (fastParamsVal !== undefined) {
+        const fastOut = fastParamsVal(rawParams);
+        if (fastOut !== FAST_VALIDATION_FAIL) {
+          validatedParams = fastOut as Record<string, string | undefined>;
+          fastOk = true;
+        }
       }
-      if (!pOutcome.success) {
-        rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
-        return finalizeValidationFailure(
-          "params",
-          pOutcome.issues ?? [],
-          rawParams,
-          rawSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-        );
+      if (!fastOk) {
+        const pOutcome = paramsVal(rawParams);
+        if (isThenable(pOutcome)) {
+          return continueAsyncFromStage(
+            "params",
+            pOutcome,
+            eventOrRequest,
+            request,
+            rawParams,
+            searchStr,
+            rawSearch,
+            validatedParams,
+            validatedSearch,
+            validatedHeaders,
+            validatedCookies,
+            undefined,
+            undefined,
+            undefined,
+            next,
+          );
+        }
+        if (!pOutcome.success) {
+          rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
+          return finalizeValidationFailure(
+            "params",
+            pOutcome.issues ?? [],
+            rawParams,
+            rawSearch,
+            config,
+            options,
+            eventOrRequest,
+            request,
+            getEvent,
+            isPage,
+            next,
+          );
+        }
+        validatedParams = pOutcome.data as Record<string, string | undefined>;
       }
-      validatedParams = pOutcome.data as Record<string, string | undefined>;
     }
 
     if (routeSearchVal !== undefined) {
-      rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
-      const sOutcome = routeSearchVal(rawSearch);
-      if (isThenable(sOutcome)) {
-        return continueAsyncFromStage(
-          "routeSearch",
-          sOutcome,
-          eventOrRequest,
-          request,
-          rawParams,
-          searchStr,
-          rawSearch,
-          validatedParams,
-          validatedSearch,
-          validatedHeaders,
-          validatedCookies,
-          undefined,
-          undefined,
-          undefined,
-          next,
-        );
+      let fastOk = false;
+      if (fastRouteQueryParser !== undefined) {
+        const fastOut = fastRouteQueryParser(searchStr);
+        if (fastOut !== FAST_VALIDATION_FAIL) {
+          validatedSearch = fastOut;
+          fastOk = true;
+        }
       }
-      if (!sOutcome.success) {
-        return finalizeValidationFailure(
-          "search",
-          sOutcome.issues ?? [],
-          rawParams,
-          rawSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-        );
+      if (!fastOk) {
+        rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
+        if (fastRouteSearchVal !== undefined) {
+          const fastOut = fastRouteSearchVal(rawSearch);
+          if (fastOut !== FAST_VALIDATION_FAIL) {
+            validatedSearch = fastOut;
+            fastOk = true;
+          }
+        }
       }
-      validatedSearch = sOutcome.data;
+      if (!fastOk) {
+        const sOutcome = routeSearchVal(rawSearch!);
+        if (isThenable(sOutcome)) {
+          return continueAsyncFromStage(
+            "routeSearch",
+            sOutcome,
+            eventOrRequest,
+            request,
+            rawParams,
+            searchStr,
+            rawSearch,
+            validatedParams,
+            validatedSearch,
+            validatedHeaders,
+            validatedCookies,
+            undefined,
+            undefined,
+            undefined,
+            next,
+          );
+        }
+        if (!sOutcome.success) {
+          return finalizeValidationFailure(
+            "search",
+            sOutcome.issues ?? [],
+            rawParams,
+            rawSearch!,
+            config,
+            options,
+            eventOrRequest,
+            request,
+            getEvent,
+            isPage,
+            next,
+          );
+        }
+        validatedSearch = sOutcome.data;
+      }
     }
 
     if (routeHeadersVal !== undefined) {
       const rawHeaders = parseRequestHeaders(request.headers, adapter);
-      const hOutcome = routeHeadersVal(rawHeaders);
-      if (isThenable(hOutcome)) {
-        return continueAsyncFromStage(
-          "routeHeaders",
-          hOutcome,
-          eventOrRequest,
-          request,
-          rawParams,
-          searchStr,
-          rawSearch,
-          validatedParams,
-          validatedSearch,
-          validatedHeaders,
-          validatedCookies,
-          rawHeaders,
-          undefined,
-          undefined,
-          next,
-        );
+      let fastOk = false;
+      if (fastRouteHeadersVal !== undefined) {
+        const fastOut = fastRouteHeadersVal(rawHeaders);
+        if (fastOut !== FAST_VALIDATION_FAIL) {
+          validatedHeaders = fastOut;
+          fastOk = true;
+        }
       }
-      if (!hOutcome.success) {
-        rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-        return finalizeValidationFailure(
-          "headers",
-          hOutcome.issues ?? [],
-          rawParams,
-          rawSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-          { rawHeaders },
-        );
+      if (!fastOk) {
+        const hOutcome = routeHeadersVal(rawHeaders);
+        if (isThenable(hOutcome)) {
+          return continueAsyncFromStage(
+            "routeHeaders",
+            hOutcome,
+            eventOrRequest,
+            request,
+            rawParams,
+            searchStr,
+            rawSearch,
+            validatedParams,
+            validatedSearch,
+            validatedHeaders,
+            validatedCookies,
+            rawHeaders,
+            undefined,
+            undefined,
+            next,
+          );
+        }
+        if (!hOutcome.success) {
+          rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
+          return finalizeValidationFailure(
+            "headers",
+            hOutcome.issues ?? [],
+            rawParams,
+            rawSearch,
+            config,
+            options,
+            eventOrRequest,
+            request,
+            getEvent,
+            isPage,
+            next,
+            { rawHeaders },
+          );
+        }
+        validatedHeaders = hOutcome.data;
       }
-      validatedHeaders = hOutcome.data;
     }
 
     if (routeCookiesVal !== undefined) {
       const rawCookies = parseRequestCookies(request.headers.get("cookie"));
-      const cOutcome = routeCookiesVal(rawCookies);
-      if (isThenable(cOutcome)) {
-        return continueAsyncFromStage(
-          "routeCookies",
-          cOutcome,
-          eventOrRequest,
-          request,
-          rawParams,
-          searchStr,
-          rawSearch,
-          validatedParams,
-          validatedSearch,
-          validatedHeaders,
-          validatedCookies,
-          undefined,
-          rawCookies,
-          undefined,
-          next,
-        );
+      let fastOk = false;
+      if (fastRouteCookiesVal !== undefined) {
+        const fastOut = fastRouteCookiesVal(rawCookies);
+        if (fastOut !== FAST_VALIDATION_FAIL) {
+          validatedCookies = fastOut;
+          fastOk = true;
+        }
       }
-      if (!cOutcome.success) {
-        rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-        return finalizeValidationFailure(
-          "cookies",
-          cOutcome.issues ?? [],
-          rawParams,
-          rawSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-          { rawCookies },
-        );
+      if (!fastOk) {
+        const cOutcome = routeCookiesVal(rawCookies);
+        if (isThenable(cOutcome)) {
+          return continueAsyncFromStage(
+            "routeCookies",
+            cOutcome,
+            eventOrRequest,
+            request,
+            rawParams,
+            searchStr,
+            rawSearch,
+            validatedParams,
+            validatedSearch,
+            validatedHeaders,
+            validatedCookies,
+            undefined,
+            rawCookies,
+            undefined,
+            next,
+          );
+        }
+        if (!cOutcome.success) {
+          rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
+          return finalizeValidationFailure(
+            "cookies",
+            cOutcome.issues ?? [],
+            rawParams,
+            rawSearch,
+            config,
+            options,
+            eventOrRequest,
+            request,
+            getEvent,
+            isPage,
+            next,
+            { rawCookies },
+          );
+        }
+        validatedCookies = cOutcome.data;
       }
-      validatedCookies = cOutcome.data;
     }
 
     const event = createEventForDispatch(
@@ -1588,127 +1797,166 @@ function compileSpecializedDispatcher(
       }
 
       if (hSearchVal !== undefined) {
-        rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-        const sOutcome = hSearchVal(rawSearch);
-        if (isThenable(sOutcome)) {
-          return continueAsyncFromStage(
-            "hSearch",
-            sOutcome,
-            eventOrRequest,
-            request,
-            rawParams,
-            searchStr,
-            rawSearch,
-            validatedParams,
-            validatedSearch,
-            validatedHeaders,
-            validatedCookies,
-            undefined,
-            undefined,
-            event,
-            next,
-          );
+        let fastOk = false;
+        if (fastHQueryParser !== undefined && rawSearch === undefined) {
+          const fastOut = fastHQueryParser(searchStr);
+          if (fastOut !== FAST_VALIDATION_FAIL) {
+            event.search = fastOut;
+            fastOk = true;
+          }
         }
-        if (!sOutcome.success) {
-          return finalizeValidationFailure(
-            "search",
-            sOutcome.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-          );
+        if (!fastOk) {
+          rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
+          if (fastHSearchVal !== undefined) {
+            const fastOut = fastHSearchVal(rawSearch);
+            if (fastOut !== FAST_VALIDATION_FAIL) {
+              event.search = fastOut;
+              fastOk = true;
+            }
+          }
         }
-        event.search = sOutcome.data;
+        if (!fastOk) {
+          const sOutcome = hSearchVal(rawSearch!);
+          if (isThenable(sOutcome)) {
+            return continueAsyncFromStage(
+              "hSearch",
+              sOutcome,
+              eventOrRequest,
+              request,
+              rawParams,
+              searchStr,
+              rawSearch,
+              validatedParams,
+              validatedSearch,
+              validatedHeaders,
+              validatedCookies,
+              undefined,
+              undefined,
+              event,
+              next,
+            );
+          }
+          if (!sOutcome.success) {
+            return finalizeValidationFailure(
+              "search",
+              sOutcome.issues ?? [],
+              rawParams,
+              rawSearch!,
+              config,
+              options,
+              eventOrRequest,
+              request,
+              getEvent,
+              isPage,
+              next,
+            );
+          }
+          event.search = sOutcome.data;
+        }
       }
 
       if (hHeadersVal !== undefined) {
         const rawHeaders = parseRequestHeaders(request.headers, adapter);
-        const hOutcome = hHeadersVal(rawHeaders);
-        if (isThenable(hOutcome)) {
-          return continueAsyncFromStage(
-            "hHeaders",
-            hOutcome,
-            eventOrRequest,
-            request,
-            rawParams,
-            searchStr,
-            rawSearch,
-            validatedParams,
-            validatedSearch,
-            validatedHeaders,
-            validatedCookies,
-            rawHeaders,
-            undefined,
-            event,
-            next,
-          );
+        let fastOk = false;
+        if (fastHHeadersVal !== undefined) {
+          const fastOut = fastHHeadersVal(rawHeaders);
+          if (fastOut !== FAST_VALIDATION_FAIL) {
+            event.headers = fastOut;
+            fastOk = true;
+          }
         }
-        if (!hOutcome.success) {
-          rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-          return finalizeValidationFailure(
-            "headers",
-            hOutcome.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawHeaders },
-          );
+        if (!fastOk) {
+          const hOutcome = hHeadersVal(rawHeaders);
+          if (isThenable(hOutcome)) {
+            return continueAsyncFromStage(
+              "hHeaders",
+              hOutcome,
+              eventOrRequest,
+              request,
+              rawParams,
+              searchStr,
+              rawSearch,
+              validatedParams,
+              validatedSearch,
+              validatedHeaders,
+              validatedCookies,
+              rawHeaders,
+              undefined,
+              event,
+              next,
+            );
+          }
+          if (!hOutcome.success) {
+            rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
+            return finalizeValidationFailure(
+              "headers",
+              hOutcome.issues ?? [],
+              rawParams,
+              rawSearch,
+              config,
+              options,
+              eventOrRequest,
+              request,
+              getEvent,
+              isPage,
+              next,
+              { rawHeaders },
+            );
+          }
+          event.headers = hOutcome.data;
         }
-        event.headers = hOutcome.data;
       }
 
       if (hCookiesVal !== undefined) {
         const rawCookies = parseRequestCookies(request.headers.get("cookie"));
-        const cOutcome = hCookiesVal(rawCookies);
-        if (isThenable(cOutcome)) {
-          return continueAsyncFromStage(
-            "hCookies",
-            cOutcome,
-            eventOrRequest,
-            request,
-            rawParams,
-            searchStr,
-            rawSearch,
-            validatedParams,
-            validatedSearch,
-            validatedHeaders,
-            validatedCookies,
-            undefined,
-            rawCookies,
-            event,
-            next,
-          );
+        let fastOk = false;
+        if (fastHCookiesVal !== undefined) {
+          const fastOut = fastHCookiesVal(rawCookies);
+          if (fastOut !== FAST_VALIDATION_FAIL) {
+            event.cookies = fastOut;
+            fastOk = true;
+          }
         }
-        if (!cOutcome.success) {
-          rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-          return finalizeValidationFailure(
-            "cookies",
-            cOutcome.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawCookies },
-          );
+        if (!fastOk) {
+          const cOutcome = hCookiesVal(rawCookies);
+          if (isThenable(cOutcome)) {
+            return continueAsyncFromStage(
+              "hCookies",
+              cOutcome,
+              eventOrRequest,
+              request,
+              rawParams,
+              searchStr,
+              rawSearch,
+              validatedParams,
+              validatedSearch,
+              validatedHeaders,
+              validatedCookies,
+              undefined,
+              rawCookies,
+              event,
+              next,
+            );
+          }
+          if (!cOutcome.success) {
+            rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
+            return finalizeValidationFailure(
+              "cookies",
+              cOutcome.issues ?? [],
+              rawParams,
+              rawSearch,
+              config,
+              options,
+              eventOrRequest,
+              request,
+              getEvent,
+              isPage,
+              next,
+              { rawCookies },
+            );
+          }
+          event.cookies = cOutcome.data;
         }
-        event.cookies = cOutcome.data;
       }
 
       if (hBodyVal !== undefined) {
@@ -1769,7 +2017,264 @@ function compileSpecializedDispatcher(
     } catch (err) {
       return handleThrownRouteError(err, options, request, event);
     }
-  };
+  }
+
+  // Dedicated single-target fast-paths for the most common validated API shapes.
+  // Each falls back immediately to `dispatchValidated` on sentinel failure or non-fast requests.
+  const hasOnlyParams =
+    fastParamsVal !== undefined &&
+    routeSearchVal === undefined &&
+    routeHeadersVal === undefined &&
+    routeCookiesVal === undefined &&
+    routeMw === undefined &&
+    hSearchVal === undefined &&
+    hHeadersVal === undefined &&
+    hCookiesVal === undefined &&
+    hBodyVal === undefined &&
+    hMw === undefined &&
+    responseValidators === undefined;
+
+  if (hasOnlyParams) {
+    return function dispatchParamsOnly(eventOrRequest, request, rawParams, searchStr, next) {
+      const vp = fastParamsVal(rawParams);
+      if (vp === FAST_VALIDATION_FAIL) {
+        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+      }
+      const event = createEventForDispatch(
+        eventOrRequest,
+        request,
+        vp as Record<string, string | undefined>,
+        UNSET_EVENT_FIELD,
+        searchStr,
+        UNSET_EVENT_FIELD,
+        UNSET_EVENT_FIELD,
+        adapter,
+        options,
+        getEvent,
+        isFetchMode,
+      );
+      try {
+        const result = handlerFn(event);
+        if (result === undefined) {
+          return handleUndefinedHandlerResult(method, isPage, request.url, next);
+        }
+        if (result instanceof Response) {
+          return result;
+        }
+        if (isThenable(result)) {
+          return Promise.resolve(result).then(
+            (resolved) =>
+              resolved === undefined
+                ? handleUndefinedHandlerResult(method, isPage, request.url, next)
+                : toResponse(resolved),
+            (err) => handleThrownRouteError(err, options, request, event),
+          );
+        }
+        return toResponse(result);
+      } catch (err) {
+        return handleThrownRouteError(err, options, request, event);
+      }
+    };
+  }
+
+  const hasOnlyRouteSearch =
+    fastRouteQueryParser !== undefined &&
+    paramsVal === undefined &&
+    routeHeadersVal === undefined &&
+    routeCookiesVal === undefined &&
+    routeMw === undefined &&
+    hSearchVal === undefined &&
+    hHeadersVal === undefined &&
+    hCookiesVal === undefined &&
+    hBodyVal === undefined &&
+    hMw === undefined &&
+    responseValidators === undefined;
+
+  if (hasOnlyRouteSearch) {
+    return function dispatchRouteSearchOnly(eventOrRequest, request, rawParams, searchStr, next) {
+      const vs = fastRouteQueryParser(searchStr);
+      if (vs === FAST_VALIDATION_FAIL) {
+        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+      }
+      const event = createEventForDispatch(
+        eventOrRequest,
+        request,
+        rawParams,
+        vs,
+        searchStr,
+        UNSET_EVENT_FIELD,
+        UNSET_EVENT_FIELD,
+        adapter,
+        options,
+        getEvent,
+        isFetchMode,
+      );
+      try {
+        const result = handlerFn(event);
+        if (result === undefined) {
+          return handleUndefinedHandlerResult(method, isPage, request.url, next);
+        }
+        if (result instanceof Response) {
+          return result;
+        }
+        if (isThenable(result)) {
+          return Promise.resolve(result).then(
+            (resolved) =>
+              resolved === undefined
+                ? handleUndefinedHandlerResult(method, isPage, request.url, next)
+                : toResponse(resolved),
+            (err) => handleThrownRouteError(err, options, request, event),
+          );
+        }
+        return toResponse(result);
+      } catch (err) {
+        return handleThrownRouteError(err, options, request, event);
+      }
+    };
+  }
+
+  const hasOnlyJsonBody =
+    fastStrictBodyVal !== undefined &&
+    hBodyVal !== undefined &&
+    paramsVal === undefined &&
+    routeSearchVal === undefined &&
+    routeHeadersVal === undefined &&
+    routeCookiesVal === undefined &&
+    routeMw === undefined &&
+    hSearchVal === undefined &&
+    hHeadersVal === undefined &&
+    hCookiesVal === undefined &&
+    hMw === undefined &&
+    responseValidators === undefined;
+
+  if (hasOnlyJsonBody) {
+    const maxBodySize = options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
+    const readJsonFn = adapter.readJson;
+    return function dispatchBodyOnlyJson(eventOrRequest, request, rawParams, searchStr, next) {
+      const clHeader = request.headers.get("content-length");
+      if (clHeader === null || clHeader.length === 0) {
+        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+      }
+      const cl = Number(clHeader);
+      if (
+        Number.isNaN(cl) ||
+        cl <= 0 ||
+        cl > maxBodySize ||
+        request.headers.get("transfer-encoding") !== null
+      ) {
+        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+      }
+      const ctHeader = request.headers.get("content-type");
+      if (
+        ctHeader !== null &&
+        ctHeader.length > 0 &&
+        ctHeader !== "application/json" &&
+        !ctHeader.startsWith("application/json;")
+      ) {
+        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+      }
+
+      const jsonPromise = readJsonFn ? readJsonFn(request) : request.json();
+      return jsonPromise.then(
+        (rawBody) => {
+          const vb = fastStrictBodyVal(rawBody);
+          if (vb === FAST_VALIDATION_FAIL) {
+            return Promise.resolve(hBodyVal(rawBody, false)).then((bRes) => {
+              if (!bRes.success) {
+                return finalizeValidationFailure(
+                  "body",
+                  bRes.issues ?? [],
+                  rawParams,
+                  searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
+                  config,
+                  options,
+                  eventOrRequest,
+                  request,
+                  getEvent,
+                  isPage,
+                  next,
+                  { rawBody },
+                );
+              }
+              const event = createEventForDispatch(
+                eventOrRequest,
+                request,
+                rawParams,
+                UNSET_EVENT_FIELD,
+                searchStr,
+                UNSET_EVENT_FIELD,
+                UNSET_EVENT_FIELD,
+                adapter,
+                options,
+                getEvent,
+                isFetchMode,
+              );
+              event.body = bRes.data;
+              return invokeHandlerAndFinalize(
+                event,
+                rawParams,
+                EMPTY_RECORD,
+                eventOrRequest,
+                request,
+                next,
+              );
+            });
+          }
+          const event = createEventForDispatch(
+            eventOrRequest,
+            request,
+            rawParams,
+            UNSET_EVENT_FIELD,
+            searchStr,
+            UNSET_EVENT_FIELD,
+            UNSET_EVENT_FIELD,
+            adapter,
+            options,
+            getEvent,
+            isFetchMode,
+          );
+          event.body = vb;
+          try {
+            const result = handlerFn(event);
+            if (result === undefined) {
+              return handleUndefinedHandlerResult(method, isPage, request.url, next);
+            }
+            if (result instanceof Response) {
+              return result;
+            }
+            if (isThenable(result)) {
+              return Promise.resolve(result).then(
+                (resolved) =>
+                  resolved === undefined
+                    ? handleUndefinedHandlerResult(method, isPage, request.url, next)
+                    : toResponse(resolved),
+                (err) => handleThrownRouteError(err, options, request, event),
+              );
+            }
+            return toResponse(result);
+          } catch (err) {
+            return handleThrownRouteError(err, options, request, event);
+          }
+        },
+        () =>
+          finalizeValidationFailure(
+            "body",
+            [{ message: "Invalid JSON payload in request body" }],
+            rawParams,
+            searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
+            config,
+            options,
+            eventOrRequest,
+            request,
+            getEvent,
+            isPage,
+            next,
+          ),
+      );
+    };
+  }
+
+  return dispatchValidated;
 }
 
 function compileValidationOnlyPageDispatcher(
