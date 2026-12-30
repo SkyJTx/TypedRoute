@@ -5,7 +5,7 @@
  */
 
 import process from "node:process";
-import { current, v011, v040, v061, v062 } from "./targets";
+import { versionTargets } from "./targets";
 import { fixtures } from "./fixtures";
 
 export function forceGc(): void {
@@ -72,162 +72,71 @@ function measureRetainedRouteFootprint(
 
 export function runMemoryAudit(iterations: number = 100_000) {
   console.log("\n=========================================================================");
-  console.log(`  5-WAY VERSION HEAP AUDIT: v0.1.1 vs v0.4.0 vs v0.6.1 vs v0.6.2 vs current (${(iterations / 1000).toFixed(0)}k Ops)`);
+  console.log(`  9-WAY VERSION HEAP AUDIT: v0.1.1 → v0.9.1 vs current (${(iterations / 1000).toFixed(0)}k Ops)`);
   console.log("=========================================================================");
 
   console.log("  [0] Retained Route Instance Footprint (defineRoute):");
-  {
-    const f011 = measureRetainedRouteFootprint(
-      v011.defineRoute as unknown as (cfg: Record<string, unknown>) => unknown,
-    );
-    const f040 = measureRetainedRouteFootprint(
-      v040.defineRoute as unknown as (cfg: Record<string, unknown>) => unknown,
-    );
-    const f061 = measureRetainedRouteFootprint(
-      v061.defineRoute as unknown as (cfg: Record<string, unknown>) => unknown,
-    );
-    const f062 = measureRetainedRouteFootprint(
-      v062.defineRoute as unknown as (cfg: Record<string, unknown>) => unknown,
-    );
-    const fCur = measureRetainedRouteFootprint(
-      current.defineRoute as unknown as (cfg: Record<string, unknown>) => unknown,
-    );
+  for (const target of versionTargets) {
+    const defineRouteFn = target.defineRoute;
+    const footprint = measureRetainedRouteFootprint(defineRouteFn);
     console.log(
-      `      Published v0.1.1          : ${String(f011.bytesPerRoute).padStart(9)} B/route (${f011.totalBytesFor10Routes} B for 10 routes)`,
-    );
-    console.log(
-      `      Published v0.4.0          : ${String(f040.bytesPerRoute).padStart(9)} B/route (${f040.totalBytesFor10Routes} B for 10 routes)`,
-    );
-    console.log(
-      `      Published v0.6.1          : ${String(f061.bytesPerRoute).padStart(9)} B/route (${f061.totalBytesFor10Routes} B for 10 routes)`,
-    );
-    console.log(
-      `      Published v0.6.2          : ${String(f062.bytesPerRoute).padStart(9)} B/route (${f062.totalBytesFor10Routes} B for 10 routes)`,
-    );
-    console.log(
-      `      Current                   : ${String(fCur.bytesPerRoute).padStart(9)} B/route (${fCur.totalBytesFor10Routes} B for 10 routes)`,
+      `      ${target.label.padEnd(26)}: ${String(footprint.bytesPerRoute).padStart(9)} B/route (${footprint.totalBytesFor10Routes} B for 10 routes)`,
     );
   }
 
   console.log("\n  [1] Static URL Construction:");
-  {
-    const m011 = measureHeapDelta(() => {
-      v011.buildUrl(fixtures.static.pattern);
+  for (const target of versionTargets) {
+    const buildUrlFn = target.buildUrl;
+    const m = measureHeapDelta(() => {
+      buildUrlFn(fixtures.static.pattern);
     }, iterations);
-    const m040 = measureHeapDelta(() => {
-      v040.buildUrl(fixtures.static.pattern);
-    }, iterations);
-    const m061 = measureHeapDelta(() => {
-      v061.buildUrl(fixtures.static.pattern);
-    }, iterations);
-    const m062 = measureHeapDelta(() => {
-      v062.buildUrl(fixtures.static.pattern);
-    }, iterations);
-    const mCur = measureHeapDelta(() => {
-      current.buildUrl(fixtures.static.pattern);
-    }, iterations);
-
-    console.log(`      Published v0.1.1          : ${String(m011.deltaKb).padStart(9)} KB (${m011.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.4.0          : ${String(m040.deltaKb).padStart(9)} KB (${m040.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.6.1          : ${String(m061.deltaKb).padStart(9)} KB (${m061.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.6.2          : ${String(m062.deltaKb).padStart(9)} KB (${m062.bytesPerOp} bytes/op)`);
-    console.log(`      Current                   : ${String(mCur.deltaKb).padStart(9)} KB (${mCur.bytesPerOp} bytes/op)`);
+    console.log(
+      `      ${target.label.padEnd(26)}: ${String(m.deltaKb).padStart(9)} KB (${m.bytesPerOp} bytes/op)`,
+    );
   }
 
   console.log("\n  [2] Complex URL Construction (Multi-Param + Arrays + Hash):");
-  {
-    const m011 = measureHeapDelta(() => {
-      v011.buildUrl(fixtures.complex.pattern, {
+  for (const target of versionTargets) {
+    const buildUrlFn = target.buildUrl;
+    const m = measureHeapDelta(() => {
+      buildUrlFn(fixtures.complex.pattern, {
         params: fixtures.complex.params,
         search: fixtures.complex.search,
         hash: fixtures.complex.hash,
       });
     }, iterations);
-    const m040 = measureHeapDelta(() => {
-      v040.buildUrl(fixtures.complex.pattern, {
-        params: fixtures.complex.params,
-        search: fixtures.complex.search,
-        hash: fixtures.complex.hash,
-      });
-    }, iterations);
-    const m061 = measureHeapDelta(() => {
-      v061.buildUrl(fixtures.complex.pattern, {
-        params: fixtures.complex.params,
-        search: fixtures.complex.search,
-        hash: fixtures.complex.hash,
-      });
-    }, iterations);
-    const m062 = measureHeapDelta(() => {
-      v062.buildUrl(fixtures.complex.pattern, {
-        params: fixtures.complex.params,
-        search: fixtures.complex.search,
-        hash: fixtures.complex.hash,
-      });
-    }, iterations);
-    const mCur = measureHeapDelta(() => {
-      current.buildUrl(fixtures.complex.pattern, {
-        params: fixtures.complex.params,
-        search: fixtures.complex.search,
-        hash: fixtures.complex.hash,
-      });
-    }, iterations);
-
-    console.log(`      Published v0.1.1          : ${String(m011.deltaKb).padStart(9)} KB (${m011.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.4.0          : ${String(m040.deltaKb).padStart(9)} KB (${m040.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.6.1          : ${String(m061.deltaKb).padStart(9)} KB (${m061.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.6.2          : ${String(m062.deltaKb).padStart(9)} KB (${m062.bytesPerOp} bytes/op)`);
-    console.log(`      Current                   : ${String(mCur.deltaKb).padStart(9)} KB (${mCur.bytesPerOp} bytes/op)`);
+    console.log(
+      `      ${target.label.padEnd(26)}: ${String(m.deltaKb).padStart(9)} KB (${m.bytesPerOp} bytes/op)`,
+    );
   }
 
   console.log("\n  [3] URL Parsing & Pathname Extraction:");
-  {
-    const m011 = measureHeapDelta(() => {
-      const u = new URL(fixtures.urls.full);
-      return u.pathname;
-    }, iterations);
-    const m040 = measureHeapDelta(() => {
-      v040.parseFastUrl(fixtures.urls.full);
-    }, iterations);
-    const m061 = measureHeapDelta(() => {
-      v061.parseFastUrl(fixtures.urls.full);
-    }, iterations);
-    const m062 = measureHeapDelta(() => {
-      v062.parseFastUrl(fixtures.urls.full);
-    }, iterations);
-    const mCur = measureHeapDelta(() => {
-      current.parseFastUrl(fixtures.urls.full);
-    }, iterations);
-
-    console.log(`      Published v0.1.1 (new URL): ${String(m011.deltaKb).padStart(9)} KB (${m011.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.4.0          : ${String(m040.deltaKb).padStart(9)} KB (${m040.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.6.1          : ${String(m061.deltaKb).padStart(9)} KB (${m061.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.6.2          : ${String(m062.deltaKb).padStart(9)} KB (${m062.bytesPerOp} bytes/op)`);
-    console.log(`      Current                   : ${String(mCur.deltaKb).padStart(9)} KB (${mCur.bytesPerOp} bytes/op)`);
+  for (const target of versionTargets) {
+    const parseFastUrlFn = target.parseFastUrl;
+    const label = parseFastUrlFn === undefined ? `${target.label} (new URL)` : target.label;
+    const m =
+      parseFastUrlFn === undefined
+        ? measureHeapDelta(() => {
+            const u = new URL(fixtures.urls.full);
+            return u.pathname;
+          }, iterations)
+        : measureHeapDelta(() => {
+            parseFastUrlFn(fixtures.urls.full);
+          }, iterations);
+    console.log(
+      `      ${label.padEnd(26)}: ${String(m.deltaKb).padStart(9)} KB (${m.bytesPerOp} bytes/op)`,
+    );
   }
 
   console.log("\n  [4] Search Parameter Normalization:");
-  {
-    const m011 = measureHeapDelta(() => {
-      v011.normalizeSearchParams(fixtures.urls.query);
+  for (const target of versionTargets) {
+    const normalizeFn = target.normalizeSearchParams;
+    const m = measureHeapDelta(() => {
+      normalizeFn(fixtures.urls.query);
     }, iterations);
-    const m040 = measureHeapDelta(() => {
-      v040.normalizeSearchParams(fixtures.urls.query);
-    }, iterations);
-    const m061 = measureHeapDelta(() => {
-      v061.normalizeSearchParams(fixtures.urls.query);
-    }, iterations);
-    const m062 = measureHeapDelta(() => {
-      v062.normalizeSearchParams(fixtures.urls.query);
-    }, iterations);
-    const mCur = measureHeapDelta(() => {
-      current.normalizeSearchParams(fixtures.urls.query);
-    }, iterations);
-
-    console.log(`      Published v0.1.1          : ${String(m011.deltaKb).padStart(9)} KB (${m011.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.4.0          : ${String(m040.deltaKb).padStart(9)} KB (${m040.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.6.1          : ${String(m061.deltaKb).padStart(9)} KB (${m061.bytesPerOp} bytes/op)`);
-    console.log(`      Published v0.6.2          : ${String(m062.deltaKb).padStart(9)} KB (${m062.bytesPerOp} bytes/op)`);
-    console.log(`      Current                   : ${String(mCur.deltaKb).padStart(9)} KB (${mCur.bytesPerOp} bytes/op)`);
+    console.log(
+      `      ${target.label.padEnd(26)}: ${String(m.deltaKb).padStart(9)} KB (${m.bytesPerOp} bytes/op)`,
+    );
   }
 
   console.log("=========================================================================\n");

@@ -13,9 +13,13 @@
   "dependencies": {
     "@skyjt/typed-routes": "workspace:*",
     "@skyjt/typed-routes-v0.1.1": "npm:@skyjt/typed-routes@0.1.1",
+    "@skyjt/typed-routes-v0.2.1": "npm:@skyjt/typed-routes@0.2.1",
+    "@skyjt/typed-routes-v0.3.0": "npm:@skyjt/typed-routes@0.3.0",
     "@skyjt/typed-routes-v0.4.0": "npm:@skyjt/typed-routes@0.4.0",
-    "@skyjt/typed-routes-v0.6.1": "npm:@skyjt/typed-routes@0.6.1",
-    "@skyjt/typed-routes-v0.6.2": "npm:@skyjt/typed-routes@0.6.2"
+    "@skyjt/typed-routes-v0.6.3": "npm:@skyjt/typed-routes@0.6.3",
+    "@skyjt/typed-routes-v0.7.0": "npm:@skyjt/typed-routes@0.7.0",
+    "@skyjt/typed-routes-v0.8.0": "npm:@skyjt/typed-routes@0.8.0",
+    "@skyjt/typed-routes-v0.9.1": "npm:@skyjt/typed-routes@0.9.1"
   },
   "devDependencies": {
     "@types/bun": "latest",
