@@ -4,8 +4,11 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { EMPTY_RECORD, parseFastQueryString } from "~/schema/coercion";
-import { parseRequestHeaders } from "~/middleware/request-parsers";
+import { EMPTY_RECORD, isForbiddenKey, parseFastQueryString } from "~/schema/coercion";
+import {
+  DEFAULT_MAX_BODY_SIZE,
+  parseRequestHeaders,
+} from "~/middleware/request-parsers";
 import {
   createFetchHandler,
   type FetchHandlerOptions,
@@ -18,6 +21,7 @@ export interface NodeIncomingMessageLike {
   url?: string;
   headers: Record<string, string | string[] | undefined>;
   on?(event: string, listener: (...args: unknown[]) => void): unknown;
+  destroy?(): unknown;
 }
 
 export interface NodeServerResponseLike {
@@ -60,10 +64,6 @@ function resolveNodeBuiltins(): {
     streamJson: typeof consumers?.json === "function" ? consumers.json : undefined,
     streamText: typeof consumers?.text === "function" ? consumers.text : undefined,
   };
-}
-
-function isForbiddenKey(key: string): boolean {
-  return key === "__proto__" || key === "constructor" || key === "prototype";
 }
 
 export function presetNode(): RuntimeAdapter {
@@ -120,7 +120,12 @@ export function presetNode(): RuntimeAdapter {
 
 export const nodeAdapter: RuntimeAdapter = /* @__PURE__ */ presetNode();
 
-function readNodeRequestBody(req: NodeIncomingMessageLike): Promise<Uint8Array<ArrayBuffer>> {
+const PAYLOAD_TOO_LARGE = Symbol("payloadTooLarge");
+
+function readNodeRequestBody(
+  req: NodeIncomingMessageLike,
+  maxBodySize: number,
+): Promise<Uint8Array<ArrayBuffer>> {
   return new Promise((resolve, reject) => {
     if (typeof req.on !== "function") {
       resolve(new Uint8Array(0));
@@ -128,7 +133,11 @@ function readNodeRequestBody(req: NodeIncomingMessageLike): Promise<Uint8Array<A
     }
     const chunks: Uint8Array[] = [];
     let total = 0;
+    let exceeded = false;
     req.on("data", (chunk: unknown) => {
+      if (exceeded) {
+        return;
+      }
       const bytes =
         chunk instanceof Uint8Array
           ? chunk
@@ -136,11 +145,21 @@ function readNodeRequestBody(req: NodeIncomingMessageLike): Promise<Uint8Array<A
             ? new TextEncoder().encode(chunk)
             : null;
       if (bytes !== null) {
+        if (total + bytes.byteLength > maxBodySize) {
+          exceeded = true;
+          chunks.length = 0;
+          req.destroy?.();
+          reject(PAYLOAD_TOO_LARGE);
+          return;
+        }
         chunks.push(bytes);
         total += bytes.byteLength;
       }
     });
     req.on("end", () => {
+      if (exceeded) {
+        return;
+      }
       if (chunks.length === 0) {
         resolve(new Uint8Array(0));
         return;
@@ -153,7 +172,11 @@ function readNodeRequestBody(req: NodeIncomingMessageLike): Promise<Uint8Array<A
       }
       resolve(merged);
     });
-    req.on("error", (err: unknown) => reject(err));
+    req.on("error", (err: unknown) => {
+      if (!exceeded) {
+        reject(err);
+      }
+    });
   });
 }
 
@@ -208,6 +231,7 @@ export function createNodeHandler(
     typeof options.adapter === "object" && options.adapter !== null
       ? options.adapter
       : nodeAdapter;
+  const maxBodySize = options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
   const fetchHandler = createFetchHandler(routes, { ...options, adapter });
 
   return function typedRoutesNodeHandler(
@@ -242,9 +266,24 @@ export function createNodeHandler(
       return;
     }
 
-    void readNodeRequestBody(req).then(
+    const rawContentLength = req.headers["content-length"];
+    if (rawContentLength !== undefined) {
+      const clStr = Array.isArray(rawContentLength) ? rawContentLength[0] : rawContentLength;
+      if (clStr !== undefined && clStr.length > 0 && Number(clStr) > maxBodySize) {
+        res.statusCode = 413;
+        res.end("Payload Too Large");
+        return;
+      }
+    }
+
+    void readNodeRequestBody(req, maxBodySize).then(
       (bytes) => dispatch(bytes.byteLength > 0 ? bytes : undefined),
-      () => {
+      (err: unknown) => {
+        if (err === PAYLOAD_TOO_LARGE) {
+          res.statusCode = 413;
+          res.end("Payload Too Large");
+          return;
+        }
         res.statusCode = 400;
         res.end("Failed to read request body");
       },

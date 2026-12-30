@@ -95,7 +95,7 @@ export interface FetchHandlerOptions extends MiddlewareOptions {
 
 const RequestContext = Symbol.for("solid.RequestContext");
 
-function getScopedEvent(request?: Request): APIEvent {
+export function getScopedEvent(request?: Request): APIEvent {
   const store = (
     globalThis as Record<symbol, { getStore?(): APIEvent } | undefined>
   )[RequestContext]?.getStore?.();

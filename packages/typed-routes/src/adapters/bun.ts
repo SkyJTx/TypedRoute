@@ -4,11 +4,12 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { EMPTY_RECORD, parseFastQueryString } from "~/schema/coercion";
+import { EMPTY_RECORD, isForbiddenKey, parseFastQueryString } from "~/schema/coercion";
 import { parseRequestHeaders } from "~/middleware/request-parsers";
 import { buildCompiledRouter } from "~/middleware/compiled-router";
 import {
   createFetchHandlerFromRouter,
+  getScopedEvent,
   type FetchHandlerOptions,
 } from "~/middleware/middleware";
 import type { MiddlewareRouteEntry } from "~/types/route-definition";
@@ -25,27 +26,8 @@ export interface BunServeAdapterResult {
   readonly fetch: (request: Request) => Response | Promise<Response>;
 }
 
-const RequestContext = Symbol.for("solid.RequestContext");
-
 function defaultBunNotFound(): Response {
   return new Response("Not Found", { status: 404 });
-}
-
-function getBunScopedEvent(request?: Request) {
-  const store = (
-    globalThis as Record<
-      symbol,
-      { getStore?(): { request: Request; [key: string]: unknown } } | undefined
-    >
-  )[RequestContext]?.getStore?.();
-  if (!store) {
-    return { request: request ?? new Request("http://localhost/") };
-  }
-  return store;
-}
-
-function isForbiddenKey(key: string): boolean {
-  return key === "__proto__" || key === "constructor" || key === "prototype";
 }
 
 export function presetBun(): RuntimeAdapter {
@@ -145,7 +127,7 @@ export function toBunServeOptions(
       ? options.adapter
       : bunAdapter;
   const resolvedOptions: FetchHandlerOptions = { ...options, adapter };
-  const getEvent = options.getEvent ?? getBunScopedEvent;
+  const getEvent = options.getEvent ?? getScopedEvent;
   const router = buildCompiledRouter(routes, resolvedOptions, adapter, getEvent, true);
   const fetchHandler = createFetchHandlerFromRouter(router, routes, resolvedOptions);
   const onNotFound = options.onNotFound;

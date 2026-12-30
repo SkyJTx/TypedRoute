@@ -253,4 +253,69 @@ describe("Phase 4: Native Runtime Server Adapters & Lazy OpenAPI", () => {
     expect(mwSpec.status).toBe(200);
     expect((await mwSpec.json()).info.title).toBe("Lazy MW API");
   });
+
+  it("enforces maxBodySize in createNodeHandler for both Content-Length and chunked streams", async () => {
+    const handler = createNodeHandler(
+      [
+        {
+          path: "/upload",
+          $POST: { require: () => ({ POST: () => json({ ok: true }) }) },
+        },
+      ],
+      { maxBodySize: 16 },
+    );
+
+    const invoke = (
+      headers: Record<string, string>,
+      chunks: string[],
+    ): Promise<{ status: number; body: string; destroyed: boolean }> =>
+      new Promise((resolve) => {
+        const listeners: Record<string, Array<(...args: unknown[]) => void>> = {};
+        let destroyed = false;
+        const req: NodeIncomingMessageLike = {
+          method: "POST",
+          url: "/upload",
+          headers,
+          on(ev, fn) {
+            (listeners[ev] ??= []).push(fn);
+          },
+          destroy() {
+            destroyed = true;
+          },
+        };
+        const res: NodeServerResponseLike = {
+          statusCode: 200,
+          setHeader() {},
+          end(chunk) {
+            resolve({
+              status: res.statusCode,
+              body: chunk === undefined ? "" : String(chunk),
+              destroyed,
+            });
+          },
+        };
+        handler(req, res);
+        queueMicrotask(() => {
+          const enc = new TextEncoder();
+          for (const ch of chunks) {
+            for (const fn of listeners.data ?? []) fn(enc.encode(ch));
+          }
+          for (const fn of listeners.end ?? []) fn();
+        });
+      });
+
+    // Oversized Content-Length rejected immediately with 413
+    const clRes = await invoke({ host: "127.0.0.1", "content-length": "64" }, []);
+    expect(clRes.status).toBe(413);
+    expect(clRes.body).toBe("Payload Too Large");
+
+    // Oversized chunked stream without Content-Length destroyed and rejected with 413
+    const streamRes = await invoke(
+      { host: "127.0.0.1", "transfer-encoding": "chunked" },
+      ["1234567890", "abcdefghij"],
+    );
+    expect(streamRes.status).toBe(413);
+    expect(streamRes.body).toBe("Payload Too Large");
+    expect(streamRes.destroyed).toBe(true);
+  });
 });

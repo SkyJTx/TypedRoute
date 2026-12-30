@@ -1084,7 +1084,7 @@ function fastEscapeJsonString(str: string): string {
   const len = str.length;
   for (let i = 0; i < len; i++) {
     const c = str.charCodeAt(i);
-    if (c === 34 || c === 92 || c < 32) {
+    if (c === 34 || c === 92 || c < 32 || (c >= 0xd800 && c <= 0xdfff)) {
       return JSON.stringify(str);
     }
   }

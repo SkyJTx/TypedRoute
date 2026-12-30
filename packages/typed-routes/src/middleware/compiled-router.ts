@@ -497,6 +497,32 @@ function handleUndefinedHandlerResult(
   return next();
 }
 
+function finalizeNonResponseResult(
+  result: unknown,
+  method: HttpMethod,
+  isPage: boolean,
+  request: Request,
+  event: APIEvent,
+  options: MiddlewareOptions,
+  next: MiddlewareNext,
+): Response | Promise<Response> {
+  if (result === undefined) {
+    return handleUndefinedHandlerResult(method, isPage, request.url, next);
+  }
+  if (isThenable(result)) {
+    return Promise.resolve(result).then(
+      (resolved) => {
+        if (resolved === undefined) {
+          return handleUndefinedHandlerResult(method, isPage, request.url, next);
+        }
+        return toResponse(resolved);
+      },
+      (err) => handleThrownRouteError(err, options, request, event),
+    );
+  }
+  return toResponse(result);
+}
+
 function handleThrownRouteError(
   err: unknown,
   options: MiddlewareOptions,
@@ -667,24 +693,18 @@ function compileSpecializedDispatcher(
       ) {
         try {
           const result = handlerFn();
-          if (result === undefined) {
-            return handleUndefinedHandlerResult(method, isPage, request.url, next);
-          }
           if (result instanceof Response) {
             return result;
           }
-          if (isThenable(result)) {
-            return Promise.resolve(result).then(
-              (resolved) => {
-                if (resolved === undefined) {
-                  return handleUndefinedHandlerResult(method, isPage, request.url, next);
-                }
-                return toResponse(resolved);
-              },
-              (err) => handleThrownRouteError(err, options, request, { request }),
-            );
-          }
-          return toResponse(result);
+          return finalizeNonResponseResult(
+            result,
+            method,
+            isPage,
+            request,
+            { request },
+            options,
+            next,
+          );
         } catch (err) {
           return handleThrownRouteError(err, options, request, { request });
         }
@@ -707,24 +727,10 @@ function compileSpecializedDispatcher(
       );
       try {
         const result = handlerFn(event);
-        if (result === undefined) {
-          return handleUndefinedHandlerResult(method, isPage, request.url, next);
-        }
         if (result instanceof Response) {
           return result;
         }
-        if (isThenable(result)) {
-          return Promise.resolve(result).then(
-            (resolved) => {
-              if (resolved === undefined) {
-                return handleUndefinedHandlerResult(method, isPage, request.url, next);
-              }
-              return toResponse(resolved);
-            },
-            (err) => handleThrownRouteError(err, options, request, event),
-          );
-        }
-        return toResponse(result);
+        return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
       } catch (err) {
         return handleThrownRouteError(err, options, request, event);
       }
@@ -842,6 +848,35 @@ function compileSpecializedDispatcher(
     }
   }
 
+  const failVal = (
+    target: RouteValidationTarget,
+    issues: ReadonlyArray<ValidationIssue>,
+    rawParams: Record<string, string | undefined>,
+    rawSearch: Record<string, unknown>,
+    eventOrRequest: MiddlewareInput,
+    request: Request,
+    next: MiddlewareNext,
+    extraContext?: {
+      rawBody?: unknown;
+      rawHeaders?: Record<string, string | undefined>;
+      rawCookies?: Record<string, string | undefined>;
+    },
+  ): Response | Promise<Response> =>
+    finalizeValidationFailure(
+      target,
+      issues,
+      rawParams,
+      rawSearch,
+      config,
+      options,
+      eventOrRequest,
+      request,
+      getEvent,
+      isPage,
+      next,
+      extraContext,
+    );
+
   function validateAndFinalizeResponse(
     result: unknown,
     rawParams: Record<string, string | undefined>,
@@ -871,41 +906,18 @@ function compileSpecializedDispatcher(
         }
         const rOutcome = responseValidator(typedBody.body);
         if (isThenable(rOutcome)) {
-          return Promise.resolve(rOutcome).then((rResult) => {
-            if (!rResult.success) {
-              return finalizeValidationFailure(
-                "response",
-                rResult.issues ?? [],
-                rawParams,
-                rawSearch,
-                config,
-                options,
-                eventOrRequest,
-                request,
-                getEvent,
-                isPage,
-                next,
-                { rawBody: typedBody.body },
-              );
-            }
-            return result;
-          });
+          return Promise.resolve(rOutcome).then((rResult) =>
+            !rResult.success
+              ? failVal("response", rResult.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+                  rawBody: typedBody.body,
+                })
+              : result,
+          );
         }
         if (!rOutcome.success) {
-          return finalizeValidationFailure(
-            "response",
-            rOutcome.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawBody: typedBody.body },
-          );
+          return failVal("response", rOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+            rawBody: typedBody.body,
+          });
         }
         return result;
       }
@@ -920,20 +932,9 @@ function compileSpecializedDispatcher(
         const rOutcome = responseValidator(payloadToValidate);
         const rResult = isThenable(rOutcome) ? await rOutcome : rOutcome;
         if (!rResult.success) {
-          return finalizeValidationFailure(
-            "response",
-            rResult.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawBody: payloadToValidate },
-          );
+          return failVal("response", rResult.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+            rawBody: payloadToValidate,
+          });
         }
         return result;
       });
@@ -952,41 +953,18 @@ function compileSpecializedDispatcher(
 
     const rOutcome = responseValidator(result);
     if (isThenable(rOutcome)) {
-      return Promise.resolve(rOutcome).then((rResult) => {
-        if (!rResult.success) {
-          return finalizeValidationFailure(
-            "response",
-            rResult.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawBody: result },
-          );
-        }
-        return toResponse(result);
-      });
+      return Promise.resolve(rOutcome).then((rResult) =>
+        !rResult.success
+          ? failVal("response", rResult.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+              rawBody: result,
+            })
+          : toResponse(result),
+      );
     }
     if (!rOutcome.success) {
-      return finalizeValidationFailure(
-        "response",
-        rOutcome.issues ?? [],
-        rawParams,
-        rawSearch,
-        config,
-        options,
-        eventOrRequest,
-        request,
-        getEvent,
-        isPage,
-        next,
-        { rawBody: result },
-      );
+      return failVal("response", rOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+        rawBody: result,
+      });
     }
     return toResponse(result);
   }
@@ -1071,19 +1049,7 @@ function compileSpecializedDispatcher(
     if (stage === "params") {
       const res = (await pending) as ValidationResult<unknown>;
       if (!res.success) {
-        return finalizeValidationFailure(
-          "params",
-          res.issues ?? [],
-          rawParams,
-          getRawSearch(),
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-        );
+        return failVal("params", res.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next);
       }
       curParams = res.data as Record<string, string | undefined>;
     }
@@ -1091,38 +1057,14 @@ function compileSpecializedDispatcher(
     if (stage === "routeSearch") {
       const res = (await pending) as ValidationResult<unknown>;
       if (!res.success) {
-        return finalizeValidationFailure(
-          "search",
-          res.issues ?? [],
-          rawParams,
-          getRawSearch(),
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-        );
+        return failVal("search", res.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next);
       }
       curSearch = res.data;
     } else if (stage === "params" && routeSearchVal !== undefined) {
       const rSearch = getRawSearch();
       const sRes = await routeSearchVal(rSearch);
       if (!sRes.success) {
-        return finalizeValidationFailure(
-          "search",
-          sRes.issues ?? [],
-          rawParams,
-          rSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-        );
+        return failVal("search", sRes.issues ?? [], rawParams, rSearch, eventOrRequest, request, next);
       }
       curSearch = sRes.data;
     }
@@ -1130,20 +1072,9 @@ function compileSpecializedDispatcher(
     if (stage === "routeHeaders") {
       const res = (await pending) as ValidationResult<unknown>;
       if (!res.success) {
-        return finalizeValidationFailure(
-          "headers",
-          res.issues ?? [],
-          rawParams,
-          getRawSearch(),
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-          { rawHeaders: rawHeadersForFail },
-        );
+        return failVal("headers", res.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+          rawHeaders: rawHeadersForFail,
+        });
       }
       curHeaders = res.data;
     } else if (
@@ -1153,20 +1084,9 @@ function compileSpecializedDispatcher(
       const rHeaders = parseRequestHeaders(request.headers, adapter);
       const hRes = await routeHeadersVal(rHeaders);
       if (!hRes.success) {
-        return finalizeValidationFailure(
-          "headers",
-          hRes.issues ?? [],
-          rawParams,
-          getRawSearch(),
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-          { rawHeaders: rHeaders },
-        );
+        return failVal("headers", hRes.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+          rawHeaders: rHeaders,
+        });
       }
       curHeaders = hRes.data;
     }
@@ -1174,20 +1094,9 @@ function compileSpecializedDispatcher(
     if (stage === "routeCookies") {
       const res = (await pending) as ValidationResult<unknown>;
       if (!res.success) {
-        return finalizeValidationFailure(
-          "cookies",
-          res.issues ?? [],
-          rawParams,
-          getRawSearch(),
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-          { rawCookies: rawCookiesForFail },
-        );
+        return failVal("cookies", res.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+          rawCookies: rawCookiesForFail,
+        });
       }
       curCookies = res.data;
     } else if (
@@ -1197,20 +1106,9 @@ function compileSpecializedDispatcher(
       const rCookies = parseRequestCookies(request.headers.get("cookie"));
       const cRes = await routeCookiesVal(rCookies);
       if (!cRes.success) {
-        return finalizeValidationFailure(
-          "cookies",
-          cRes.issues ?? [],
-          rawParams,
-          getRawSearch(),
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          isPage,
-          next,
-          { rawCookies: rCookies },
-        );
+        return failVal("cookies", cRes.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+          rawCookies: rCookies,
+        });
       }
       curCookies = cRes.data;
     }
@@ -1253,38 +1151,14 @@ function compileSpecializedDispatcher(
       if (stage === "hSearch") {
         const res = (await pending) as ValidationResult<unknown>;
         if (!res.success) {
-          return finalizeValidationFailure(
-            "search",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-          );
+          return failVal("search", res.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next);
         }
         event.search = res.data;
       } else if (beforeHSearch && hSearchVal !== undefined) {
         const rSearch = getRawSearch();
         const sRes = await hSearchVal(rSearch);
         if (!sRes.success) {
-          return finalizeValidationFailure(
-            "search",
-            sRes.issues ?? [],
-            rawParams,
-            rSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-          );
+          return failVal("search", sRes.issues ?? [], rawParams, rSearch, eventOrRequest, request, next);
         }
         event.search = sRes.data;
       }
@@ -1293,40 +1167,18 @@ function compileSpecializedDispatcher(
       if (stage === "hHeaders") {
         const res = (await pending) as ValidationResult<unknown>;
         if (!res.success) {
-          return finalizeValidationFailure(
-            "headers",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawHeaders: rawHeadersForFail },
-          );
+          return failVal("headers", res.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+            rawHeaders: rawHeadersForFail,
+          });
         }
         event.headers = res.data;
       } else if (beforeHHeaders && hHeadersVal !== undefined) {
         const rHeaders = parseRequestHeaders(request.headers, adapter);
         const hRes = await hHeadersVal(rHeaders);
         if (!hRes.success) {
-          return finalizeValidationFailure(
-            "headers",
-            hRes.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawHeaders: rHeaders },
-          );
+          return failVal("headers", hRes.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+            rawHeaders: rHeaders,
+          });
         }
         event.headers = hRes.data;
       }
@@ -1335,170 +1187,42 @@ function compileSpecializedDispatcher(
       if (stage === "hCookies") {
         const res = (await pending) as ValidationResult<unknown>;
         if (!res.success) {
-          return finalizeValidationFailure(
-            "cookies",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawCookies: rawCookiesForFail },
-          );
+          return failVal("cookies", res.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+            rawCookies: rawCookiesForFail,
+          });
         }
         event.cookies = res.data;
       } else if (beforeHCookies && hCookiesVal !== undefined) {
         const rCookies = parseRequestCookies(request.headers.get("cookie"));
         const cRes = await hCookiesVal(rCookies);
         if (!cRes.success) {
-          return finalizeValidationFailure(
-            "cookies",
-            cRes.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawCookies: rCookies },
-          );
+          return failVal("cookies", cRes.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+            rawCookies: rCookies,
+          });
         }
         event.cookies = cRes.data;
       }
 
       const beforeHBody = beforeHCookies || stage === "hCookies";
-      if (stage === "hBody") {
+      if (stage === "hBody" || (beforeHBody && hBodyVal !== undefined)) {
         const { result: parsedBodyOutcome, allowBodyCoercion } =
-          (await pending) as Awaited<ReturnType<typeof parseRequestBodyWithMeta>>;
+          stage === "hBody"
+            ? ((await pending) as Awaited<ReturnType<typeof parseRequestBodyWithMeta>>)
+            : await parseRequestBodyWithMeta(request, adapter, options.maxBodySize);
         if (!parsedBodyOutcome.success) {
-          return finalizeValidationFailure(
-            "body",
-            parsedBodyOutcome.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-          );
+          return failVal("body", parsedBodyOutcome.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next);
         }
         const rawBody = parsedBodyOutcome.data;
         const fastBody = allowBodyCoercion ? fastCoercingBodyVal : fastStrictBodyVal;
-        if (fastBody !== undefined) {
-          const fastOut = fastBody(rawBody);
-          if (fastOut !== FAST_VALIDATION_FAIL) {
-            event.body = fastOut;
-          } else {
-            const bRes = await hBodyVal!(rawBody, allowBodyCoercion);
-            if (!bRes.success) {
-              return finalizeValidationFailure(
-                "body",
-                bRes.issues ?? [],
-                rawParams,
-                getRawSearch(),
-                config,
-                options,
-                eventOrRequest,
-                request,
-                getEvent,
-                isPage,
-                next,
-                { rawBody },
-              );
-            }
-            event.body = bRes.data;
-          }
+        const fastOut = fastBody !== undefined ? fastBody(rawBody) : FAST_VALIDATION_FAIL;
+        if (fastOut !== FAST_VALIDATION_FAIL) {
+          event.body = fastOut;
         } else {
           const bRes = await hBodyVal!(rawBody, allowBodyCoercion);
           if (!bRes.success) {
-            return finalizeValidationFailure(
-              "body",
-              bRes.issues ?? [],
-              rawParams,
-              getRawSearch(),
-              config,
-              options,
-              eventOrRequest,
-              request,
-              getEvent,
-              isPage,
-              next,
-              { rawBody },
-            );
-          }
-          event.body = bRes.data;
-        }
-      } else if (beforeHBody && hBodyVal !== undefined) {
-        const { result: parsedBodyOutcome, allowBodyCoercion } =
-          await parseRequestBodyWithMeta(request, adapter, options.maxBodySize);
-        if (!parsedBodyOutcome.success) {
-          return finalizeValidationFailure(
-            "body",
-            parsedBodyOutcome.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-          );
-        }
-        const rawBody = parsedBodyOutcome.data;
-        const fastBody = allowBodyCoercion ? fastCoercingBodyVal : fastStrictBodyVal;
-        if (fastBody !== undefined) {
-          const fastOut = fastBody(rawBody);
-          if (fastOut !== FAST_VALIDATION_FAIL) {
-            event.body = fastOut;
-          } else {
-            const bRes = await hBodyVal(rawBody, allowBodyCoercion);
-            if (!bRes.success) {
-              return finalizeValidationFailure(
-                "body",
-                bRes.issues ?? [],
-                rawParams,
-                getRawSearch(),
-                config,
-                options,
-                eventOrRequest,
-                request,
-                getEvent,
-                isPage,
-                next,
-                { rawBody },
-              );
-            }
-            event.body = bRes.data;
-          }
-        } else {
-          const bRes = await hBodyVal(rawBody, allowBodyCoercion);
-          if (!bRes.success) {
-            return finalizeValidationFailure(
-              "body",
-              bRes.issues ?? [],
-              rawParams,
-              getRawSearch(),
-              config,
-              options,
-              eventOrRequest,
-              request,
-              getEvent,
-              isPage,
-              next,
-              { rawBody },
-            );
+            return failVal("body", bRes.issues ?? [], rawParams, getRawSearch(), eventOrRequest, request, next, {
+              rawBody,
+            });
           }
           event.body = bRes.data;
         }
@@ -1574,19 +1298,7 @@ function compileSpecializedDispatcher(
         }
         if (!pOutcome.success) {
           rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
-          return finalizeValidationFailure(
-            "params",
-            pOutcome.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-          );
+          return failVal("params", pOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next);
         }
         validatedParams = pOutcome.data as Record<string, string | undefined>;
       }
@@ -1633,19 +1345,7 @@ function compileSpecializedDispatcher(
           );
         }
         if (!sOutcome.success) {
-          return finalizeValidationFailure(
-            "search",
-            sOutcome.issues ?? [],
-            rawParams,
-            rawSearch!,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-          );
+          return failVal("search", sOutcome.issues ?? [], rawParams, rawSearch!, eventOrRequest, request, next);
         }
         validatedSearch = sOutcome.data;
       }
@@ -1684,20 +1384,9 @@ function compileSpecializedDispatcher(
         }
         if (!hOutcome.success) {
           rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-          return finalizeValidationFailure(
-            "headers",
-            hOutcome.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawHeaders },
-          );
+          return failVal("headers", hOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+            rawHeaders,
+          });
         }
         validatedHeaders = hOutcome.data;
       }
@@ -1736,20 +1425,9 @@ function compileSpecializedDispatcher(
         }
         if (!cOutcome.success) {
           rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-          return finalizeValidationFailure(
-            "cookies",
-            cOutcome.issues ?? [],
-            rawParams,
-            rawSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            isPage,
-            next,
-            { rawCookies },
-          );
+          return failVal("cookies", cOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+            rawCookies,
+          });
         }
         validatedCookies = cOutcome.data;
       }
@@ -1837,19 +1515,7 @@ function compileSpecializedDispatcher(
             );
           }
           if (!sOutcome.success) {
-            return finalizeValidationFailure(
-              "search",
-              sOutcome.issues ?? [],
-              rawParams,
-              rawSearch!,
-              config,
-              options,
-              eventOrRequest,
-              request,
-              getEvent,
-              isPage,
-              next,
-            );
+            return failVal("search", sOutcome.issues ?? [], rawParams, rawSearch!, eventOrRequest, request, next);
           }
           event.search = sOutcome.data;
         }
@@ -1888,20 +1554,9 @@ function compileSpecializedDispatcher(
           }
           if (!hOutcome.success) {
             rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-            return finalizeValidationFailure(
-              "headers",
-              hOutcome.issues ?? [],
-              rawParams,
-              rawSearch,
-              config,
-              options,
-              eventOrRequest,
-              request,
-              getEvent,
-              isPage,
-              next,
-              { rawHeaders },
-            );
+            return failVal("headers", hOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+              rawHeaders,
+            });
           }
           event.headers = hOutcome.data;
         }
@@ -1940,20 +1595,9 @@ function compileSpecializedDispatcher(
           }
           if (!cOutcome.success) {
             rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-            return finalizeValidationFailure(
-              "cookies",
-              cOutcome.issues ?? [],
-              rawParams,
-              rawSearch,
-              config,
-              options,
-              eventOrRequest,
-              request,
-              getEvent,
-              isPage,
-              next,
-              { rawCookies },
-            );
+            return failVal("cookies", cOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+              rawCookies,
+            });
           }
           event.cookies = cOutcome.data;
         }
@@ -2055,22 +1699,10 @@ function compileSpecializedDispatcher(
       );
       try {
         const result = handlerFn(event);
-        if (result === undefined) {
-          return handleUndefinedHandlerResult(method, isPage, request.url, next);
-        }
         if (result instanceof Response) {
           return result;
         }
-        if (isThenable(result)) {
-          return Promise.resolve(result).then(
-            (resolved) =>
-              resolved === undefined
-                ? handleUndefinedHandlerResult(method, isPage, request.url, next)
-                : toResponse(resolved),
-            (err) => handleThrownRouteError(err, options, request, event),
-          );
-        }
-        return toResponse(result);
+        return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
       } catch (err) {
         return handleThrownRouteError(err, options, request, event);
       }
@@ -2111,22 +1743,10 @@ function compileSpecializedDispatcher(
       );
       try {
         const result = handlerFn(event);
-        if (result === undefined) {
-          return handleUndefinedHandlerResult(method, isPage, request.url, next);
-        }
         if (result instanceof Response) {
           return result;
         }
-        if (isThenable(result)) {
-          return Promise.resolve(result).then(
-            (resolved) =>
-              resolved === undefined
-                ? handleUndefinedHandlerResult(method, isPage, request.url, next)
-                : toResponse(resolved),
-            (err) => handleThrownRouteError(err, options, request, event),
-          );
-        }
-        return toResponse(result);
+        return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
       } catch (err) {
         return handleThrownRouteError(err, options, request, event);
       }
@@ -2181,17 +1801,13 @@ function compileSpecializedDispatcher(
           if (vb === FAST_VALIDATION_FAIL) {
             return Promise.resolve(hBodyVal(rawBody, false)).then((bRes) => {
               if (!bRes.success) {
-                return finalizeValidationFailure(
+                return failVal(
                   "body",
                   bRes.issues ?? [],
                   rawParams,
                   searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
-                  config,
-                  options,
                   eventOrRequest,
                   request,
-                  getEvent,
-                  isPage,
                   next,
                   { rawBody },
                 );
@@ -2236,38 +1852,22 @@ function compileSpecializedDispatcher(
           event.body = vb;
           try {
             const result = handlerFn(event);
-            if (result === undefined) {
-              return handleUndefinedHandlerResult(method, isPage, request.url, next);
-            }
             if (result instanceof Response) {
               return result;
             }
-            if (isThenable(result)) {
-              return Promise.resolve(result).then(
-                (resolved) =>
-                  resolved === undefined
-                    ? handleUndefinedHandlerResult(method, isPage, request.url, next)
-                    : toResponse(resolved),
-                (err) => handleThrownRouteError(err, options, request, event),
-              );
-            }
-            return toResponse(result);
+            return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
           } catch (err) {
             return handleThrownRouteError(err, options, request, event);
           }
         },
         () =>
-          finalizeValidationFailure(
+          failVal(
             "body",
             [{ message: "Invalid JSON payload in request body" }],
             rawParams,
             searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
-            config,
-            options,
             eventOrRequest,
             request,
-            getEvent,
-            isPage,
             next,
           ),
       );
@@ -2307,6 +1907,30 @@ function compileValidationOnlyPageDispatcher(
       (flags & ROUTE_FLAG_HAS_COOKIES_SCHEMA) !== 0 ? meta.compiledCookiesValidator : undefined;
     const mw = (flags & ROUTE_FLAG_HAS_MIDDLEWARE) !== 0 ? meta.middleware : undefined;
 
+    const failPageVal = (
+      target: RouteValidationTarget,
+      issues: ReadonlyArray<ValidationIssue>,
+      rawSearch: Record<string, unknown>,
+      extraContext?: {
+        rawHeaders?: Record<string, string | undefined>;
+        rawCookies?: Record<string, string | undefined>;
+      },
+    ): Response | Promise<Response> =>
+      finalizeValidationFailure(
+        target,
+        issues,
+        rawParams,
+        rawSearch,
+        config,
+        options,
+        eventOrRequest,
+        request,
+        getEvent,
+        true,
+        next,
+        extraContext,
+      );
+
     const runAsync = async (
       stage: "params" | "search" | "headers" | "cookies" | "mw",
       pending: unknown,
@@ -2328,117 +1952,48 @@ function compileValidationOnlyPageDispatcher(
       if (stage === "params") {
         const res = (await pending) as ValidationResult<unknown>;
         if (!res.success) {
-          return finalizeValidationFailure(
-            "params",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            true,
-            next,
-          );
+          return failPageVal("params", res.issues ?? [], getRawSearch());
         }
         curParams = res.data as Record<string, string | undefined>;
       }
       if (stage === "search") {
         const res = (await pending) as ValidationResult<unknown>;
         if (!res.success) {
-          return finalizeValidationFailure(
-            "search",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            true,
-            next,
-          );
+          return failPageVal("search", res.issues ?? [], getRawSearch());
         }
         curSearch = res.data;
       } else if (stage === "params" && searchVal !== undefined) {
         const rSearch = getRawSearch();
         const res = await searchVal(rSearch);
         if (!res.success) {
-          return finalizeValidationFailure(
-            "search",
-            res.issues ?? [],
-            rawParams,
-            rSearch,
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            true,
-            next,
-          );
+          return failPageVal("search", res.issues ?? [], rSearch);
         }
         curSearch = res.data;
       }
       if (stage === "headers") {
         const res = (await pending) as ValidationResult<unknown>;
         if (!res.success) {
-          return finalizeValidationFailure(
-            "headers",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            true,
-            next,
-            { rawHeaders: rawHeadersFail },
-          );
+          return failPageVal("headers", res.issues ?? [], getRawSearch(), {
+            rawHeaders: rawHeadersFail,
+          });
         }
         curHeaders = res.data;
       } else if ((stage === "params" || stage === "search") && headersVal !== undefined) {
         const rHeaders = parseRequestHeaders(request.headers, adapter);
         const res = await headersVal(rHeaders);
         if (!res.success) {
-          return finalizeValidationFailure(
-            "headers",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            true,
-            next,
-            { rawHeaders: rHeaders },
-          );
+          return failPageVal("headers", res.issues ?? [], getRawSearch(), {
+            rawHeaders: rHeaders,
+          });
         }
         curHeaders = res.data;
       }
       if (stage === "cookies") {
         const res = (await pending) as ValidationResult<unknown>;
         if (!res.success) {
-          return finalizeValidationFailure(
-            "cookies",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            true,
-            next,
-            { rawCookies: rawCookiesFail },
-          );
+          return failPageVal("cookies", res.issues ?? [], getRawSearch(), {
+            rawCookies: rawCookiesFail,
+          });
         }
         curCookies = res.data;
       } else if (
@@ -2448,20 +2003,9 @@ function compileValidationOnlyPageDispatcher(
         const rCookies = parseRequestCookies(request.headers.get("cookie"));
         const res = await cookiesVal(rCookies);
         if (!res.success) {
-          return finalizeValidationFailure(
-            "cookies",
-            res.issues ?? [],
-            rawParams,
-            getRawSearch(),
-            config,
-            options,
-            eventOrRequest,
-            request,
-            getEvent,
-            true,
-            next,
-            { rawCookies: rCookies },
-          );
+          return failPageVal("cookies", res.issues ?? [], getRawSearch(), {
+            rawCookies: rCookies,
+          });
         }
         curCookies = res.data;
       }
@@ -2507,19 +2051,7 @@ function compileValidationOnlyPageDispatcher(
       }
       if (!pOutcome.success) {
         rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
-        return finalizeValidationFailure(
-          "params",
-          pOutcome.issues ?? [],
-          rawParams,
-          rawSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          true,
-          next,
-        );
+        return failPageVal("params", pOutcome.issues ?? [], rawSearch);
       }
       curParams = pOutcome.data as Record<string, string | undefined>;
     }
@@ -2531,19 +2063,7 @@ function compileValidationOnlyPageDispatcher(
         return runAsync("search", sOutcome, curParams, curSearch, rawSearch, curHeaders, curCookies);
       }
       if (!sOutcome.success) {
-        return finalizeValidationFailure(
-          "search",
-          sOutcome.issues ?? [],
-          rawParams,
-          rawSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          true,
-          next,
-        );
+        return failPageVal("search", sOutcome.issues ?? [], rawSearch);
       }
       curSearch = sOutcome.data;
     } else if (searchStr) {
@@ -2568,20 +2088,7 @@ function compileValidationOnlyPageDispatcher(
       }
       if (!hOutcome.success) {
         rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-        return finalizeValidationFailure(
-          "headers",
-          hOutcome.issues ?? [],
-          rawParams,
-          rawSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          true,
-          next,
-          { rawHeaders },
-        );
+        return failPageVal("headers", hOutcome.issues ?? [], rawSearch, { rawHeaders });
       }
       curHeaders = hOutcome.data;
     }
@@ -2604,20 +2111,7 @@ function compileValidationOnlyPageDispatcher(
       }
       if (!cOutcome.success) {
         rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-        return finalizeValidationFailure(
-          "cookies",
-          cOutcome.issues ?? [],
-          rawParams,
-          rawSearch,
-          config,
-          options,
-          eventOrRequest,
-          request,
-          getEvent,
-          true,
-          next,
-          { rawCookies },
-        );
+        return failPageVal("cookies", cOutcome.issues ?? [], rawSearch, { rawCookies });
       }
       curCookies = cOutcome.data;
     }
