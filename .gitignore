@@ -26,3 +26,9 @@ coverage/
 .cache/
 **/.cache/
 test-app/
+
+# Solid comparison benchmark generated artifacts
+benchmarks/solid-comparison/.generated-tsc/
+benchmarks/solid-comparison/results/
+benchmarks/solid-comparison/apps/*/.generated-bundle-routes/
+benchmarks/solid-comparison/apps/*/.generated-tsc/

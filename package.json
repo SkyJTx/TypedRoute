@@ -7,6 +7,7 @@
     "packages/*",
     "benchmarks/*",
     "benchmarks/framework-comparison/apps/*",
+    "benchmarks/solid-comparison/apps/*",
     "examples/*"
   ],
   "scripts": {

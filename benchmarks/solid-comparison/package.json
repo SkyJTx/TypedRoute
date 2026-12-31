@@ -1,0 +1,41 @@
+{
+  "name": "@benchmarks/solid-comparison",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "type": "module",
+  "scripts": {
+    "build:apps": "bun --filter @solid-benchmark/solid-router build && bun --filter @solid-benchmark/typed-routes-solid build && bun --filter @solid-benchmark/tanstack-router-v2 build && bun --filter @solid-benchmark/tanstack-router-v1 build",
+    "bench": "bun run build:apps && bun run src/index.ts",
+    "bench:micro": "bun run build:apps && bun run src/micro.bench.ts",
+    "bench:reactivity": "bun run build:apps && bun run src/reactivity.bench.ts",
+    "bench:browser": "bun run build:apps && bun run src/browser.bench.ts",
+    "bench:ssr": "bun run build:apps && bun run src/ssr.bench.ts",
+    "bench:fullstack": "bun run build:apps && bun run src/fullstack.bench.ts",
+    "bench:bundle": "bun run build:apps && bun run src/bundle.bench.ts",
+    "bench:typecheck": "bun run src/typecheck.bench.ts",
+    "bench:memory": "bun run build:apps && bun run src/memory.bench.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@solid-benchmark/solid-router": "workspace:*",
+    "@solid-benchmark/tanstack-router-v1": "workspace:*",
+    "@solid-benchmark/tanstack-router-v2": "workspace:*",
+    "@solid-benchmark/typed-routes-solid": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/autocannon": "^7.12.6",
+    "@types/bun": "latest",
+    "@types/node": "^22.20.3",
+    "@types/pidusage": "^2.0.5",
+    "autocannon": "^8.0.0",
+    "happy-dom": "^21.0.4",
+    "mitata": "^1.0.34",
+    "pidusage": "^4.1.0",
+    "typescript": "^5.9.3",
+    "valibot": "^1.6.0"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.66.1"
+  }
+}

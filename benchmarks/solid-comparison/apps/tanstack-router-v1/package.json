@@ -1,0 +1,27 @@
+{
+  "name": "@solid-benchmark/tanstack-router-v1",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "start": "bun run src/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@tanstack/solid-router": "1.171.1",
+    "hono": "^4.13.13",
+    "solid-js": "1.9.21",
+    "valibot": "^1.6.0"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/node": "^22.20.3",
+    "happy-dom": "^21.0.4",
+    "mitata": "^1.0.34",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.4",
+    "vite-plugin-solid": "^2.11.17"
+  }
+}

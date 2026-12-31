@@ -1,0 +1,29 @@
+{
+  "name": "@solid-benchmark/solid-router",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MPL-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "bun run scripts/build.ts",
+    "start": "bun run src/server.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@solidjs/router": "^2.0.0-next.41",
+    "@solidjs/web": "^2.0.0-rc.16",
+    "filesystem-routing": "^0.4.0",
+    "hono": "^4.13.13",
+    "solid-js": "^2.0.0-rc.16",
+    "valibot": "^1.6.0"
+  },
+  "devDependencies": {
+    "@solidjs/vite-plugin": "^3.0.0-next.50",
+    "@types/bun": "latest",
+    "@types/node": "^22.20.3",
+    "happy-dom": "^21.0.4",
+    "mitata": "^1.0.34",
+    "typescript": "^5.9.3",
+    "vite": "^8.3.4"
+  }
+}
