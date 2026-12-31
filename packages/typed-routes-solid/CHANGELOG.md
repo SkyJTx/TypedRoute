@@ -1,5 +1,22 @@
 # @skyjt/typed-routes-solid
 
+## 0.9.0
+
+### Minor Changes
+
+- O(1) Static-Map + Radix-Trie Route Matcher, Direct Solid 2 `<Link>` Primitives, Compile-Time Required Param Enforcement on `useNavigate`, and Validated SSR Optimizations:
+
+  - **Fast Static-Map + Radix-Trie Matcher (`createFastRouteMatcher`, `createRouter().match`)**: Replaced `@solidjs/router`'s `O(N)` linear branch scan on `router.match(url)` with a zero-dependency static lookup map + branch-and-bound segment radix trie preserving exact `@solidjs/router` scoring, `matchFilters`, optional segments, splats, nested `children`, `base`, `transformUrl`, and automatic lazy-subtree fallback (reducing `N = 250` static/404 matching from `48.5–90.6 µs` down to `101 ns–1.24 µs`). Exported `createFastRouteMatcher`, `FastRouteMatcherOptions`, and re-exported `OutputMatch`.
+  - **Direct Solid 2 `<Link>` Primitives**: Replaced deprecated `<Dynamic component="a">` in `createBoundLink` / `<Link>` with direct `@solidjs/web` server (`ssr`, `ssrAttribute`, `ssrHydrationKey`, `ssrLinkClaim`) and client (`template("<a>")`, `getNextElement`, `effect`, `claimElement`, `insert`) primitives, caching the unbound `DEFAULT_LINK` singleton and skipping empty options object allocation on static links.
+  - **Zero-Memo SSR Validation & Proxy-Direct JIT Fast Paths**: Switched `createRouteAccessorTuple` to lazy plain-closure caching when `isServer` is `true`, bypassed intermediate `{ ...rawParams }` / `normalizeSearchParams` clones on the happy path when `hasFastValidator(schema)` is `true` (snapshotting only on failure), and skipped wrapping schema-less routes (`!entry.$$route`) in `RouteValidationProvider` inside `interceptFileRoutes`.
+  - **Strict Required Parameter Enforcement (`TypedNavigateFn`, `TypedPaths.build`)**: Tightened local and cross-app `useNavigate()` overloads to require `options` whenever a target route defines required dynamic parameters, and re-exported `PathBuildArgs`, `HasRequiredParams`, `ParamsOptionField`, `hasFastValidator`, and `coerceRecordIfChanged` from `@skyjt/typed-routes`.
+  - **Consolidated Public Types**: Moved `RouterConfig`, `RouterPaths`, and `FastRouteMatcherOptions` into `types/solid-route.ts` and re-exported them cleanly from the package root.
+
+### Patch Changes
+
+- Updated dependencies:
+  - `@skyjt/typed-routes@0.11.0` (peerDependency updated to `"^0.11.0"`)
+
 ## 0.8.0
 
 ### Minor Changes

@@ -1,5 +1,17 @@
 # @skyjt/typed-routes
 
+## 0.11.0
+
+### Minor Changes
+
+- O(1) Type-Level Route Lookup Scaling, Compile-Time Required Parameter Enforcement, Stack-Free Lazy `RouteValidationError`, JIT Route Validation, and Static `buildUrl` Fast-Path:
+
+  - **Zero-Recursion Route Type Scaling (`ExtractRoutePaths`, `FindRouteEntry`, `PathsForMethod`)**: Replaced linear tuple-peeling recursion (`[infer Head, ...infer Tail]`) with union distribution (`FlattenManifestEntries`) and a mapped `RouteEntryMap` lookup table, eliminating `TS2589` recursion depth failures at `N ≥ 50` and cutting `tsc` instantiations at `N = 300` by `3.5x` (`673k` → `192k`).
+  - **Strict Compile-Time Required Parameter Enforcement (`TypedPaths.build`, `PathBuildOptions`, `PathBuildArgs`, `HasRequiredParams`, `ParamsOptionField`)**: Tightened local and cross-app `paths.build` overloads so omitting required dynamic parameters (`paths.build("/users/:id")` or `paths.build("admin", "/audit/:reportId")`) is a compile-time error while static and optional-only routes remain zero-options callable. Used an independent `Path extends string` constraint with `to: Path & ExtractRoutePaths<TApps[TApp]>` on cross-app overloads for exact literal inference in TypeScript 5.9.
+  - **Stack-Free Lazy `RouteValidationError`**: Refactored `RouteValidationError` to attach `Error.prototype` without eagerly invoking `super()` stack capture, preserving `instanceof RouteValidationError` and `instanceof Error` while computing `issues`, `message`, and `stack` lazily and caching on first access.
+  - **JIT Fast Path in `validateData` & `evaluateRouteTarget` (`tryCompileFastValidatorWithMeta`, `hasFastValidator`, `coerceRecordIfChanged`)**: Wired compiled Valibot/Zod single-pass validators into `compileValidator` and `evaluateRouteTarget` with exact-failure metadata for lazy issue materialization, added `coerceRecordIfChanged` to eliminate redundant slow-path schema passes on uncoercible inputs, and avoided array allocation for single-segment Standard Schema issue paths.
+  - **Static `buildUrl` Fast-Path**: Added a bounded `staticUrlCache` (cleared via `clearBuilderCache()`) and extracted `getOrCompileBuilder` out of `buildUrl` so warm zero-options static URL lookups resolve in a single `Map.get` without indirect closure dispatch.
+
 ## 0.10.0
 
 ### Minor Changes
