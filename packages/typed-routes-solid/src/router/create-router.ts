@@ -7,32 +7,22 @@
 import {
   createRouter as createSolidRouter,
   type RouteDefinition,
-  type RouterConfig as SolidRouterConfig,
 } from "@solidjs/router";
 import {
   createPaths,
   type AppManifestMap,
-  type CrossAppConfigs,
-  type TypedPaths,
 } from "@skyjt/typed-routes";
 import { createBoundLink } from "~/components/link";
 import { useNavigate } from "~/hooks/use-navigate";
-import type { TypedLinkComponent, TypedNavigateFn } from "~/types/solid-route";
+import { createFastRouteMatcher } from "~/router/route-matcher";
+import type {
+  RouterConfig,
+  RouterPaths,
+  TypedLinkComponent,
+  TypedNavigateFn,
+} from "~/types/solid-route";
 
-export interface RouterConfig<
-  R extends readonly RouteDefinition[] = RouteDefinition[],
-  TApps extends AppManifestMap = Record<string, never>,
-> extends SolidRouterConfig<R> {
-  /**
-   * Optional map of external applications for cross-app typed navigation.
-   */
-  apps?: CrossAppConfigs<TApps>;
-}
-
-export interface RouterPaths<
-  TManifest extends readonly unknown[],
-  TApps extends AppManifestMap = Record<string, never>,
-> extends TypedPaths<TManifest, TApps> {}
+export type { RouterConfig, RouterPaths } from "~/types/solid-route";
 
 /**
  * Creates a SolidJS router instance bound to the primary route manifest and optional external application manifests.
@@ -57,6 +47,12 @@ export function createRouter<
   const boundUseNavigate = (): TypedNavigateFn<TManifest, TApps> =>
     useNavigate<TManifest, TApps>(config.apps);
 
+  const fastMatch = createFastRouteMatcher(config.routes, {
+    base: config.base,
+    transformUrl: config.transformUrl,
+    fallback: (url: string) => routerInstance.match(url),
+  });
+
   return {
     Router: routerInstance,
     paths,
@@ -64,6 +60,6 @@ export function createRouter<
     useNavigate: boundUseNavigate,
     routes: routerInstance.routes,
     config: routerInstance.config,
-    match: (url: string) => routerInstance.match(url),
+    match: fastMatch,
   };
 }

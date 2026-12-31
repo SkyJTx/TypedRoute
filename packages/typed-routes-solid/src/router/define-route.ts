@@ -10,6 +10,7 @@ import {
   EMPTY_RECORD,
   RouteValidationError,
   evaluateRouteTarget,
+  hasFastValidator,
   inspectRoute,
   normalizeSearchParams,
   registerAPIHandler,
@@ -70,6 +71,18 @@ export class SolidDefinedRoute<
     const onError = this?.config?.onError;
     const raw = useParams();
     return createRouteAccessorTuple<TParams>(function computeValidatedParams() {
+      if (!paramsSchema) {
+        return [{ ...raw } as unknown as TParams, undefined];
+      }
+      if (hasFastValidator(paramsSchema)) {
+        return evaluateRouteTarget<TParams>(
+          "params",
+          paramsSchema,
+          raw,
+          () => ({ rawParams: { ...raw }, rawSearch: EMPTY_RECORD }),
+          onError,
+        );
+      }
       const rawParamsSnapshot: Record<string, string | undefined> = { ...raw };
       return evaluateRouteTarget<TParams>(
         "params",
@@ -90,6 +103,21 @@ export class SolidDefinedRoute<
     const onError = this?.config?.onError;
     const [search] = useSearchParams();
     return createRouteAccessorTuple<TSearch>(function computeValidatedSearch() {
+      if (!searchSchema) {
+        return [normalizeSearchParams(search) as unknown as TSearch, undefined];
+      }
+      if (hasFastValidator(searchSchema)) {
+        return evaluateRouteTarget<TSearch>(
+          "search",
+          searchSchema,
+          search,
+          () => ({
+            rawParams: EMPTY_RECORD as Record<string, string | undefined>,
+            rawSearch: normalizeSearchParams(search),
+          }),
+          onError,
+        );
+      }
       const normalizedSearch = normalizeSearchParams(search);
       return evaluateRouteTarget<TSearch>(
         "search",

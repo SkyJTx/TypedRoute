@@ -4,8 +4,24 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import { Dynamic, type JSX } from "@solidjs/web";
-import { createComponent } from "solid-js";
+import {
+  addEvent,
+  claimElement,
+  className,
+  effect,
+  escape,
+  getNextElement,
+  insert,
+  isServer,
+  setAttribute,
+  ssr,
+  ssrAttribute,
+  ssrHydrationKey,
+  ssrLinkClaim,
+  template,
+  type JSX,
+} from "@solidjs/web";
+import { getOwner } from "solid-js";
 import {
   buildCrossAppUrl,
   buildUrl,
@@ -30,6 +46,75 @@ interface InternalLinkProps extends Omit<JSX.AnchorHTMLAttributes<HTMLAnchorElem
   apps?: Record<string, ExternalAppConfig>;
 }
 
+const SSR_LINK_TMPL = ["<a", "", "", ">", "</a>"];
+let linkTemplate: (() => Element) | undefined;
+
+function getLinkTemplate(): () => Element {
+  if (!linkTemplate) {
+    linkTemplate = template("<a>");
+  }
+  return linkTemplate;
+}
+
+function resolveLinkHref(
+  rawProps: InternalLinkProps,
+  boundApps: Record<string, ExternalAppConfig | undefined> | undefined,
+): string {
+  if (isUnsafeUrlProtocol(rawProps.to)) {
+    return "about:blank";
+  }
+  const hasOptions =
+    rawProps.params !== undefined ||
+    rawProps.search !== undefined ||
+    rawProps.hash !== undefined;
+  let resolved: string;
+  const appName = rawProps.app;
+  if (typeof appName === "string" && appName.length > 0) {
+    const activeApps = rawProps.apps ?? boundApps;
+    const appConfig = activeApps?.[appName];
+    if (!appConfig) {
+      throw new Error(
+        `Unknown external application "${appName}". Register its baseUrl in createRouter({ apps }) or pass apps to <Link>.`,
+      );
+    }
+    resolved = hasOptions
+      ? buildCrossAppUrl(appConfig.baseUrl, rawProps.to, {
+          params: rawProps.params,
+          search: rawProps.search,
+          hash: rawProps.hash,
+        })
+      : buildCrossAppUrl(appConfig.baseUrl, rawProps.to);
+  } else {
+    resolved = hasOptions
+      ? buildUrl(rawProps.to, {
+          params: rawProps.params,
+          search: rawProps.search,
+          hash: rawProps.hash,
+        })
+      : buildUrl(rawProps.to);
+  }
+  return sanitizeLinkHref(resolved);
+}
+
+function resolveLinkRel(
+  target: InternalLinkProps["target"],
+  rel: InternalLinkProps["rel"],
+): InternalLinkProps["rel"] {
+  if (target !== "_blank") {
+    return rel;
+  }
+  if (typeof rel !== "string" || rel.trim().length === 0) {
+    return "noopener noreferrer";
+  }
+  const relTokens = rel.toLowerCase().split(/\s+/);
+  const hasNoopener = relTokens.includes("noopener");
+  const hasNoreferrer = relTokens.includes("noreferrer");
+  if (hasNoopener && hasNoreferrer) {
+    return rel;
+  }
+  return `${rel}${hasNoopener ? "" : " noopener"}${hasNoreferrer ? "" : " noreferrer"}`;
+}
+
 /**
  * Creates a `<Link>` component bound to optional external application configurations.
  */
@@ -37,73 +122,99 @@ export function createBoundLink<
   TManifest extends readonly unknown[],
   TApps extends AppManifestMap = Record<string, never>,
 >(boundApps?: CrossAppConfigs<TApps>): TypedLinkComponent<TManifest, TApps> {
+  const activeBoundApps = boundApps as Record<string, ExternalAppConfig | undefined> | undefined;
+
   function BoundLink(rawProps: InternalLinkProps): JSX.Element {
-    const href = (): string => {
-      if (isUnsafeUrlProtocol(rawProps.to)) {
-        return "about:blank";
+    if (isServer) {
+      const hrefVal = resolveLinkHref(rawProps, activeBoundApps);
+      const targetVal = rawProps.target;
+      const relVal = resolveLinkRel(targetVal, rawProps.rel);
+      let attrs = ssrAttribute("href", escape(hrefVal, true));
+      if (rawProps.class !== undefined) {
+        attrs += ssrAttribute("class", escape(rawProps.class, true));
       }
-      let resolved: string;
-      const appName = rawProps.app;
-      if (typeof appName === "string" && appName.length > 0) {
-        const activeApps =
-          rawProps.apps ??
-          (boundApps as Record<string, ExternalAppConfig | undefined> | undefined);
-        const appConfig = activeApps?.[appName];
-        if (!appConfig) {
-          throw new Error(
-            `Unknown external application "${appName}". Register its baseUrl in createRouter({ apps }) or pass apps to <Link>.`,
-          );
-        }
-        resolved = buildCrossAppUrl(appConfig.baseUrl, rawProps.to, {
-          params: rawProps.params,
-          search: rawProps.search,
-          hash: rawProps.hash,
-        });
-      } else {
-        resolved = buildUrl(rawProps.to, {
-          params: rawProps.params,
-          search: rawProps.search,
-          hash: rawProps.hash,
-        });
+      if (targetVal !== undefined) {
+        attrs += ssrAttribute("target", escape(targetVal, true));
       }
-      return sanitizeLinkHref(resolved);
-    };
+      if (relVal !== undefined) {
+        attrs += ssrAttribute("rel", escape(relVal, true));
+      }
+      const claim = ssrLinkClaim({
+        href: hrefVal,
+        target: targetVal ?? "",
+        rel: relVal ?? null,
+        download: null,
+        link: null,
+      });
+      return ssr(
+        SSR_LINK_TMPL,
+        ssrHydrationKey(),
+        attrs,
+        claim,
+        escape(rawProps.children),
+      ) as unknown as JSX.Element;
+    }
 
-    const rel = (): InternalLinkProps["rel"] => {
-      if (rawProps.target !== "_blank") {
-        return rawProps.rel;
-      }
-      if (typeof rawProps.rel !== "string" || rawProps.rel.trim().length === 0) {
-        return "noopener noreferrer";
-      }
-      const relTokens = rawProps.rel.toLowerCase().split(/\s+/);
-      const hasNoopener = relTokens.includes("noopener");
-      const hasNoreferrer = relTokens.includes("noreferrer");
-      if (hasNoopener && hasNoreferrer) {
-        return rawProps.rel;
-      }
-      return `${rawProps.rel}${hasNoopener ? "" : " noopener"}${hasNoreferrer ? "" : " noreferrer"}`;
-    };
+    const el = getNextElement(getLinkTemplate()) as HTMLAnchorElement;
+    const owner = getOwner();
 
-    return createComponent(Dynamic, {
-      component: "a",
-      get href() {
-        return href();
+    if ("class" in rawProps) {
+      effect(
+        () => rawProps.class,
+        (val, prev) => {
+          className(el, val, prev);
+        },
+      );
+    }
+
+    if ("target" in rawProps || "rel" in rawProps) {
+      effect(
+        () => [rawProps.target, resolveLinkRel(rawProps.target, rawProps.rel)] as const,
+        ([targetVal, relVal]) => {
+          if (targetVal == null || targetVal === false) {
+            el.removeAttribute("target");
+          } else {
+            setAttribute(el, "target", targetVal);
+          }
+          if (relVal == null || relVal === false) {
+            el.removeAttribute("rel");
+          } else {
+            setAttribute(el, "rel", relVal);
+          }
+        },
+      );
+    }
+
+    effect(
+      () => resolveLinkHref(rawProps, activeBoundApps),
+      (hrefVal) => {
+        setAttribute(el, "href", hrefVal);
+        claimElement(el, owner);
       },
-      class: rawProps.class,
-      target: rawProps.target,
-      get rel() {
-        return rel();
-      },
-      onClick: rawProps.onClick,
-      get children() {
-        return rawProps.children;
-      },
-    });
+    );
+
+    if ("onClick" in rawProps && rawProps.onClick !== undefined) {
+      addEvent(
+        el,
+        "click",
+        rawProps.onClick as EventListener | EventListenerObject,
+        false,
+      );
+    }
+
+    if ("children" in rawProps) {
+      insert(el, () => rawProps.children, null);
+    }
+
+    return el as unknown as JSX.Element;
   }
 
   return BoundLink as unknown as TypedLinkComponent<TManifest, TApps>;
 }
+
+const DEFAULT_LINK = createBoundLink<readonly unknown[]>() as unknown as (
+  p: InternalLinkProps,
+) => JSX.Element;
 
 /**
  * Link component deriving target routes and parameters from the local or cross-app route manifest.
@@ -118,7 +229,5 @@ export function Link<
   Path extends ExtractRoutePaths<TApps[TApp]> = ExtractRoutePaths<TApps[TApp]>,
 >(props: CrossAppLinkProps<TApps, TApp, Path>): JSX.Element;
 export function Link(props: InternalLinkProps): JSX.Element {
-  return (createBoundLink<readonly unknown[]>() as (p: InternalLinkProps) => JSX.Element)(
-    props,
-  );
+  return DEFAULT_LINK(props);
 }

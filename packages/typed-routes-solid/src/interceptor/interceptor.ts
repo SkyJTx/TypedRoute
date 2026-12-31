@@ -84,22 +84,26 @@ export function interceptFileRoutes<const TManifest extends readonly unknown[]>(
     let component: Component<RouteSectionProps> | undefined;
     if (entry.$component) {
       const RawComp = resolveLazyRouteComponent(entry.$component);
-      component = function BoundRouteValidationComponent(props: RouteSectionProps): JSX.Element {
-        return createComponent(RouteValidationProvider, {
-          get config() {
-            return getRouteConfig();
-          },
-          get children() {
-            return createComponent(RawComp, props);
-          },
-        });
-      };
-      if ("preload" in RawComp && typeof (RawComp as { preload?: unknown }).preload === "function") {
-        const rawPreload = (RawComp as { preload: () => unknown }).preload;
-        (component as unknown as { preload: () => unknown }).preload =
-          function preloadLazyRouteComponent() {
-            return rawPreload();
-          };
+      if (!entry.$$route) {
+        component = RawComp;
+      } else {
+        component = function BoundRouteValidationComponent(props: RouteSectionProps): JSX.Element {
+          return createComponent(RouteValidationProvider, {
+            get config() {
+              return getRouteConfig();
+            },
+            get children() {
+              return createComponent(RawComp, props);
+            },
+          });
+        };
+        if ("preload" in RawComp && typeof (RawComp as { preload?: unknown }).preload === "function") {
+          const rawPreload = (RawComp as { preload: () => unknown }).preload;
+          (component as unknown as { preload: () => unknown }).preload =
+            function preloadLazyRouteComponent() {
+              return rawPreload();
+            };
+        }
       }
     }
 

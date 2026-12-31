@@ -12,11 +12,12 @@ import {
   useContext,
   type ParentProps,
 } from "solid-js";
-import type { JSX } from "@solidjs/web";
+import { isServer, type JSX } from "@solidjs/web";
 import { useParams, useSearchParams } from "@solidjs/router";
 import {
   RouteValidationError,
   evaluateRouteTarget,
+  hasFastValidator,
   normalizeSearchParams,
   type RouteValidationTuple,
 } from "@skyjt/typed-routes";
@@ -38,6 +39,16 @@ const RouteValidationContext = createContext<
 export function createRouteAccessorTuple<T>(
   computeTuple: () => RouteValidationTuple<T>,
 ): RouteAccessorTuple<T> {
+  if (isServer) {
+    let cached: RouteValidationTuple<T> | undefined;
+    const getTuple = (): RouteValidationTuple<T> => {
+      if (cached === undefined) {
+        cached = computeTuple();
+      }
+      return cached;
+    };
+    return [() => getTuple()[0], () => getTuple()[1]] as const;
+  }
   const tupleMemo = createMemo(computeTuple, { lazy: true });
   const readValidatedData = (): T | undefined => {
     return tupleMemo()[0];
@@ -63,10 +74,26 @@ export function RouteValidationProvider<TParams, TSearch, TState, THash, TData>(
   const [searchParams] = useSearchParams();
 
   const params = createRouteAccessorTuple<TParams>(() => {
+    const schema = props.config?.params;
+    if (!schema) {
+      return [{ ...rawParams } as unknown as TParams, undefined];
+    }
+    if (hasFastValidator(schema)) {
+      return evaluateRouteTarget<TParams>(
+        "params",
+        schema,
+        rawParams,
+        () => ({
+          rawParams: { ...rawParams },
+          rawSearch: untrack(() => normalizeSearchParams(searchParams)),
+        }),
+        props.config?.onError,
+      );
+    }
     const rawParamsSnapshot: Record<string, string | undefined> = { ...rawParams };
     return evaluateRouteTarget<TParams>(
       "params",
-      props.config?.params,
+      schema,
       rawParamsSnapshot,
       () => ({
         rawParams: rawParamsSnapshot,
@@ -77,10 +104,26 @@ export function RouteValidationProvider<TParams, TSearch, TState, THash, TData>(
   });
 
   const search = createRouteAccessorTuple<TSearch>(() => {
+    const schema = props.config?.search;
+    if (!schema) {
+      return [normalizeSearchParams(searchParams) as unknown as TSearch, undefined];
+    }
+    if (hasFastValidator(schema)) {
+      return evaluateRouteTarget<TSearch>(
+        "search",
+        schema,
+        searchParams,
+        () => ({
+          rawParams: untrack(() => ({ ...rawParams })),
+          rawSearch: normalizeSearchParams(searchParams),
+        }),
+        props.config?.onError,
+      );
+    }
     const normalizedSearch = normalizeSearchParams(searchParams);
     return evaluateRouteTarget<TSearch>(
       "search",
-      props.config?.search,
+      schema,
       normalizedSearch,
       () => ({
         rawParams: untrack(() => ({ ...rawParams })),

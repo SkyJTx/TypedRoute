@@ -40,6 +40,8 @@ export type {
   ExtractPathParams,
   Simplify,
   ExtractRoutePaths,
+  HasRequiredParams,
+  ParamsOptionField,
   RouteParamsFor,
   RouteSearchFor,
   NavigationArgs,
@@ -57,6 +59,7 @@ export type {
   ExternalAppConfig,
   CrossAppConfigs,
   PathBuildOptions,
+  PathBuildArgs,
   CrossAppNavigationArgs,
   TypedPaths,
   OpenAPIExternalDocs,
@@ -163,6 +166,7 @@ export {
   safeDecodeComponent,
   coercePrimitive,
   coerceRecord,
+  coerceRecordIfChanged,
   normalizeSearchParams,
   parseFastQueryString,
   compileValidator,
@@ -170,6 +174,7 @@ export {
   validateData,
   validateDataAsync,
   evaluateRouteTarget,
+  hasFastValidator,
   isStandardSchema,
   isZodSchema,
   buildUrl,
@@ -222,6 +227,7 @@ export type {
   RouteSectionProps,
   Location,
   RouteDefinition,
+  OutputMatch,
 } from "@solidjs/router";
 
 // SolidJS-specific reactive components, context, and router bindings
@@ -234,6 +240,9 @@ export type {
   CrossAppLinkProps,
   TypedLinkComponent,
   TypedNavigateFn,
+  RouterConfig,
+  RouterPaths,
+  FastRouteMatcherOptions,
 } from "./types/solid-route";
 
 export {
@@ -243,6 +252,7 @@ export {
 } from "./context/route-context";
 export { interceptFileRoutes } from "./interceptor/interceptor";
 export { SolidDefinedRoute, defineRoute } from "./router/define-route";
-export { createRouter, type RouterConfig, type RouterPaths } from "./router/create-router";
+export { createFastRouteMatcher } from "./router/route-matcher";
+export { createRouter } from "./router/create-router";
 export { Link, createBoundLink } from "./components/link";
 export { useNavigate } from "./hooks/use-navigate";

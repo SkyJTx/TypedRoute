@@ -5,7 +5,11 @@
  */
 
 import { describe, it, expect } from "vitest";
+import { render } from "@solidjs/testing-library";
+import { createRouter as createSolidRouter, int, type RouteDefinition } from "@solidjs/router";
+import * as v from "valibot";
 import { createRouter } from "~/router/create-router";
+import { defineRoute } from "~/router/define-route";
 import { Link } from "~/components/link";
 
 describe("Router, Link, and useNavigate API (Local & Cross-App)", () => {
@@ -67,5 +71,195 @@ describe("Router, Link, and useNavigate API (Local & Cross-App)", () => {
     });
 
     expect(element).toBeDefined();
+  });
+
+  it("enforces required params at compile time on paths.build, useNavigate, and Link", () => {
+    const userRoute = defineRoute({
+      params: v.object({ id: v.number() }),
+      search: v.object({ tab: v.optional(v.string(), "overview") }),
+    });
+    const typedManifest = [
+      { path: "/", page: true },
+      { path: "/optional/:optId?", page: true },
+      { path: "/users/:id", page: true, $$route: { require: () => ({ route: userRoute }) } },
+    ] as const;
+
+    const router = createRouter<typeof typedManifest, AppRegistry>({
+      routes: [
+        { path: "/", component: () => "Home" },
+        { path: "/users/:id", component: () => "User" },
+      ],
+      apps: {
+        admin: { baseUrl: "https://admin.example.com" },
+      },
+    });
+
+    expect(router.paths.build("/")).toBe("/");
+    expect(router.paths.build("/optional/:optId?")).toBe("/optional");
+
+    const _compileChecks = () => {
+      // @ts-expect-error missing required param on paths.build (local)
+      router.paths.build("/users/:id");
+      // @ts-expect-error missing required param on paths.build (cross-app)
+      router.paths.build("admin", "/audit/:reportId");
+
+      const nav = router.useNavigate();
+      nav("/");
+      nav("/optional/:optId?");
+      // @ts-expect-error missing required param on useNavigate (local)
+      nav("/users/:id");
+      // @ts-expect-error missing required param on useNavigate (cross-app)
+      nav("admin", "/audit/:reportId");
+
+      // @ts-expect-error missing required param on Link
+      router.Link({ to: "/users/:id" });
+    };
+    expect(typeof _compileChecks).toBe("function");
+  });
+
+  it("renders Link anchors via direct Solid 2 primitives with attributes and children", () => {
+    const { container } = render(() =>
+      Link<typeof mockManifest, "/users/:id">({
+        to: "/users/:id",
+        params: { id: 42 },
+        search: { tab: "settings" },
+        class: "nav-link",
+        target: "_blank",
+        children: "User 42",
+      }),
+    );
+    const anchor = container.querySelector("a");
+    expect(anchor).not.toBeNull();
+    expect(anchor?.getAttribute("href")).toBe("/users/42?tab=settings");
+    expect(anchor?.getAttribute("class")).toBe("nav-link");
+    expect(anchor?.getAttribute("target")).toBe("_blank");
+    expect(anchor?.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(anchor?.textContent).toBe("User 42");
+  });
+
+  it("matches @solidjs/router exactly across static, dynamic, filtered, optional, splat, nested, base, and 250-route trees", () => {
+    const complexRoutes: RouteDefinition[] = [
+      { path: "/", info: { name: "home" }, component: () => null },
+      { path: "/users/new", info: { name: "users-new" }, component: () => null },
+      {
+        path: "/users/:id",
+        matchFilters: { id: int },
+        info: { name: "user-int" },
+        component: () => null,
+      },
+      {
+        path: "/users/:slug",
+        matchFilters: { slug: /^[a-z-]+$/ },
+        info: { name: "user-slug" },
+        component: () => null,
+      },
+      {
+        path: "/docs/:lang?/guide",
+        info: { name: "docs-guide" },
+        component: () => null,
+      },
+      {
+        path: "/filter/:env",
+        matchFilters: { env: ["dev", "prod"] },
+        info: { name: "env" },
+        component: () => null,
+      },
+      {
+        path: "/orgs/:orgId",
+        info: { layout: true },
+        children: [
+          {
+            path: "/projects/:projectId",
+            info: { section: "project" },
+            children: [
+              {
+                path: "/issues/:issueId",
+                matchFilters: { issueId: int },
+                info: { leaf: "issue" },
+                component: () => null,
+              },
+              { path: "/settings", info: { leaf: "settings" }, component: () => null },
+            ],
+          },
+        ],
+      },
+      { path: "/files/*rest", info: { name: "files" }, component: () => null },
+      { path: "/unnamed/*", info: { name: "unnamed" }, component: () => null },
+      { path: "/*fallback", info: { name: "fallback" }, component: () => null },
+    ];
+
+    const fast = createRouter<typeof mockManifest>({ routes: complexRoutes });
+    const native = createSolidRouter({ routes: complexRoutes });
+
+    const testUrls = [
+      "/",
+      "/users/new",
+      "/Users/NEW/",
+      "/users/42",
+      "/users/42?tab=profile#bio",
+      "/users/alice-smith",
+      "/users/BAD_USER",
+      "/users/hello%20world",
+      "/docs/guide",
+      "/docs/en/guide",
+      "/filter/prod",
+      "/filter/staging",
+      "/orgs/Acme/projects/Web/issues/1024",
+      "/orgs/Acme/projects/Web/settings",
+      "/orgs/Acme/projects/Web/issues/not-int",
+      "/files",
+      "/files/a/b%20c/d.txt",
+      "/unnamed/x/y",
+      "/foo//bar",
+      "/nonexistent/path/404",
+    ];
+
+    for (const url of testUrls) {
+      expect(fast.match(url)).toEqual(native.match(url));
+    }
+
+    // base + transformUrl parity
+    const baseOpts = {
+      routes: complexRoutes,
+      base: "/app",
+      transformUrl: (u: string) => u.replace(/\/legacy/, ""),
+    };
+    const fastBase = createRouter<typeof mockManifest>(baseOpts);
+    const nativeBase = createSolidRouter(baseOpts);
+    for (const url of ["/app", "/app/users/new", "/app/legacy/users/42", "/other"]) {
+      expect(fastBase.match(url)).toEqual(nativeBase.match(url));
+    }
+
+    // Lazy children fallback parity
+    const lazyRoutes: RouteDefinition[] = [
+      { path: "/", component: () => null },
+      {
+        path: "/lazy",
+        children: () => Promise.resolve([{ path: "/child", component: () => null }]),
+      },
+    ];
+    const fastLazy = createRouter<typeof mockManifest>({ routes: lazyRoutes });
+    const nativeLazy = createSolidRouter({ routes: lazyRoutes });
+    expect(fastLazy.match("/lazy/child")).toEqual(nativeLazy.match("/lazy/child"));
+
+    // 250-route parity check
+    const bigRoutes: RouteDefinition[] = Array.from({ length: 250 }, (_, i): RouteDefinition =>
+      i % 4 === 0
+        ? { path: `/domain-${i}/items/:id`, matchFilters: { id: int }, component: () => null }
+        : i % 4 === 1
+          ? { path: `/domain-${i}/items/new`, component: () => null }
+          : { path: `/domain-${i}/page`, component: () => null },
+    );
+    const fastBig = createRouter<typeof mockManifest>({ routes: bigRoutes });
+    const nativeBig = createSolidRouter({ routes: bigRoutes });
+    for (const url of [
+      "/domain-0/items/42",
+      "/domain-1/items/new",
+      "/domain-249/items/new",
+      "/domain-246/page",
+      "/missing/route/404",
+    ]) {
+      expect(fastBig.match(url)).toEqual(nativeBig.match(url));
+    }
   });
 });

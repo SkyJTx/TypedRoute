@@ -6,7 +6,12 @@
 
 import type { Accessor } from "solid-js";
 import type { JSX } from "@solidjs/web";
-import type { Location } from "@solidjs/router";
+import type {
+  Location,
+  OutputMatch,
+  RouteDefinition,
+  RouterConfig as SolidRouterConfig,
+} from "@solidjs/router";
 import type {
   APIHandlerConfig,
   APIMiddleware,
@@ -14,10 +19,12 @@ import type {
   ConfiguredAPIHandler,
   CrossAppConfigs,
   CrossAppNavigationArgs,
+  HasRequiredParams,
   InferOutput,
   MergeMiddlewareContext,
   RouteConfig,
   RouteValidationError,
+  TypedPaths,
   TypeValidator,
   TypedAPIHandler,
   ExtractRoutePaths,
@@ -177,6 +184,47 @@ export interface TypedLinkComponent<
   ): JSX.Element;
 }
 
+type LocalNavigateArgs<TParams, TSearch> =
+  HasRequiredParams<TParams> extends true
+    ? [options: NavigationArgs<TParams, TSearch, unknown>]
+    : [options?: NavigationArgs<TParams, TSearch, unknown>];
+
+type CrossAppNavigateArgs<TParams, TSearch> =
+  HasRequiredParams<TParams> extends true
+    ? [options: CrossAppNavigationArgs<TParams, TSearch>]
+    : [options?: CrossAppNavigationArgs<TParams, TSearch>];
+
+/**
+ * Configuration passed to `createRouter`, extending `@solidjs/router`'s `RouterConfig`
+ * with optional external application manifests for cross-app typed navigation.
+ */
+export interface RouterConfig<
+  R extends readonly RouteDefinition[] = RouteDefinition[],
+  TApps extends AppManifestMap = Record<string, never>,
+> extends SolidRouterConfig<R> {
+  /**
+   * Optional map of external applications for cross-app typed navigation.
+   */
+  apps?: CrossAppConfigs<TApps>;
+}
+
+/**
+ * Typed path builder surface exposed by `createRouter().paths`.
+ */
+export interface RouterPaths<
+  TManifest extends readonly unknown[],
+  TApps extends AppManifestMap = Record<string, never>,
+> extends TypedPaths<TManifest, TApps> {}
+
+/**
+ * Options for compiling the O(1) static-map + O(depth) radix-trie route matcher.
+ */
+export interface FastRouteMatcherOptions {
+  base?: string;
+  transformUrl?: (url: string) => string;
+  fallback: (url: string) => OutputMatch[];
+}
+
 /**
  * Overloaded `navigate` function returned by `useNavigate()`, supporting both local SPA navigation
  * (2 arguments: `to`, `options?`) and cross-application navigation (3 arguments: `app`, `to`, `options?`).
@@ -187,21 +235,20 @@ export interface TypedNavigateFn<
 > {
   <Path extends ExtractRoutePaths<TManifest>>(
     to: Path,
-    options?: NavigationArgs<
+    ...args: LocalNavigateArgs<
       RouteParamsFor<TManifest, Path>,
-      RouteSearchFor<TManifest, Path>,
-      unknown
-    >,
+      RouteSearchFor<TManifest, Path>
+    >
   ): void;
   <
     TApp extends keyof TApps & string,
-    Path extends ExtractRoutePaths<TApps[TApp]>,
+    Path extends string,
   >(
     app: TApp,
-    to: Path,
-    options?: CrossAppNavigationArgs<
+    to: Path & ExtractRoutePaths<TApps[TApp]>,
+    ...args: CrossAppNavigateArgs<
       RouteParamsFor<TApps[TApp], Path>,
       RouteSearchFor<TApps[TApp], Path>
-    >,
+    >
   ): string;
 }
