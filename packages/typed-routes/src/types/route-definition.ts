@@ -4,8 +4,9 @@
  * file, You can obtain one at https://mozilla.org/MPL/2.0/.
  */
 
-import type { InferOutput, TypeValidator } from "./type-validator";
+import type { InferOutput, TypeValidator, ValidationIssue } from "./type-validator";
 import type { OpenAPIOperationMeta } from "./openapi";
+import { EMPTY_RECORD } from "~/schema/coercion";
 
 /**
  * Target segment of a route or API request where validation was performed.
@@ -364,11 +365,20 @@ export interface DefinedRouteConfig<
 }
 
 /**
- * Error thrown on route or API payload validation failure.
+ * Error object produced on route or API payload validation failure.
+ * Avoids eagerly capturing a native stack trace and defers message/issue formatting until read.
  */
-export class RouteValidationError extends Error {
+export class RouteValidationError implements Error {
+  static {
+    Object.setPrototypeOf(this.prototype, Error.prototype);
+  }
+
+  public readonly name: string;
   public readonly target: RouteValidationTarget;
-  public readonly issues: ReadonlyArray<{ message: string; path?: string }>;
+  private _issues: ReadonlyArray<ValidationIssue> | undefined;
+  private readonly _issuesFactory: (() => ReadonlyArray<ValidationIssue>) | undefined;
+  private _message: string | undefined;
+  private _stack: string | undefined;
   public readonly rawParams: Record<string, string | undefined>;
   public readonly rawSearch: Record<string, unknown>;
   public readonly rawBody: unknown;
@@ -377,7 +387,7 @@ export class RouteValidationError extends Error {
 
   public constructor(
     target: RouteValidationTarget,
-    issues: ReadonlyArray<{ message: string; path?: string }>,
+    issues: ReadonlyArray<ValidationIssue> | (() => ReadonlyArray<ValidationIssue>),
     context?: {
       rawParams?: Record<string, string | undefined>;
       rawSearch?: Record<string, unknown>;
@@ -386,14 +396,71 @@ export class RouteValidationError extends Error {
       rawCookies?: Record<string, string | undefined>;
     },
   ) {
-    super(`Route validation failed for ${target}: ${issues.map((i) => i.message).join("; ")}`);
     this.name = "RouteValidationError";
     this.target = target;
-    this.issues = issues;
-    this.rawParams = context?.rawParams ?? {};
-    this.rawSearch = context?.rawSearch ?? {};
+    if (typeof issues === "function") {
+      this._issues = undefined;
+      this._issuesFactory = issues;
+    } else {
+      this._issues = issues;
+      this._issuesFactory = undefined;
+    }
+    this._message = undefined;
+    this._stack = undefined;
+    this.rawParams = context?.rawParams ?? (EMPTY_RECORD as Record<string, string | undefined>);
+    this.rawSearch = context?.rawSearch ?? EMPTY_RECORD;
     this.rawBody = context?.rawBody;
     this.rawHeaders = context?.rawHeaders;
     this.rawCookies = context?.rawCookies;
+  }
+
+  public get issues(): ReadonlyArray<ValidationIssue> {
+    let resolved = this._issues;
+    if (resolved === undefined) {
+      resolved = this._issuesFactory !== undefined ? this._issuesFactory() : [];
+      this._issues = resolved;
+    }
+    return resolved;
+  }
+
+  public get message(): string {
+    let msg = this._message;
+    if (msg === undefined) {
+      const list = this.issues;
+      const len = list.length;
+      if (len === 0) {
+        msg = `Route validation failed for ${this.target}: `;
+      } else if (len === 1) {
+        msg = `Route validation failed for ${this.target}: ${list[0].message}`;
+      } else {
+        let joined = list[0].message;
+        for (let i = 1; i < len; i++) {
+          joined += "; " + list[i].message;
+        }
+        msg = `Route validation failed for ${this.target}: ${joined}`;
+      }
+      this._message = msg;
+    }
+    return msg;
+  }
+
+  public get stack(): string | undefined {
+    let s = this._stack;
+    if (s === undefined) {
+      const err = new Error(this.message);
+      err.name = this.name;
+      s = err.stack;
+      this._stack = s;
+    }
+    return s;
+  }
+
+  public set stack(value: string | undefined) {
+    this._stack = value;
+  }
+
+  public toString(): string {
+    const msg = this.message;
+    return msg ? `${this.name}: ${msg}` : this.name;
   }
 }

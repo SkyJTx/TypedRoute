@@ -88,6 +88,49 @@ export function coerceRecord(record: Record<string, unknown>): Record<string, un
 }
 
 /**
+ * Coerces string values in a shallow record to primitives, returning `null` if no value changed
+ * so callers can skip redundant re-validation passes on uncoercible inputs.
+ */
+export function coerceRecordIfChanged(
+  record: Record<string, unknown>,
+): Record<string, unknown> | null {
+  let result: Record<string, unknown> | null = null;
+  for (const key in record) {
+    if (
+      key === "__proto__" ||
+      key === "constructor" ||
+      key === "prototype" ||
+      !Object.prototype.hasOwnProperty.call(record, key)
+    ) {
+      continue;
+    }
+    const raw = record[key];
+    const coerced = coercePrimitive(raw);
+    if (result !== null) {
+      result[key] = coerced;
+    } else if (!Object.is(coerced, raw)) {
+      result = {};
+      for (const prevKey in record) {
+        if (prevKey === key) {
+          break;
+        }
+        if (
+          prevKey === "__proto__" ||
+          prevKey === "constructor" ||
+          prevKey === "prototype" ||
+          !Object.prototype.hasOwnProperty.call(record, prevKey)
+        ) {
+          continue;
+        }
+        result[prevKey] = record[prevKey];
+      }
+      result[key] = coerced;
+    }
+  }
+  return result;
+}
+
+/**
  * Returns true if the key can mutate or shadow Object.prototype members.
  */
 export function isForbiddenKey(key: string): boolean {

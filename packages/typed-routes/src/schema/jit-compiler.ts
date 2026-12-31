@@ -589,19 +589,52 @@ function parseFiniteNumCoerce(v: unknown): number {
   return Number.isFinite(n) ? n : Number.NaN;
 }
 
+export interface CompiledFastValidator {
+  readonly fn: FastValidatorFn;
+  readonly exactFailure: boolean;
+}
+
+function hasNonStringPicklist(node: JitNode): boolean {
+  switch (node.kind) {
+    case "picklist":
+      for (let i = 0; i < node.values.length; i++) {
+        if (typeof node.values[i] !== "string") {
+          return true;
+        }
+      }
+      return false;
+    case "optional":
+    case "nullable":
+    case "nullish":
+      return hasNonStringPicklist(node.inner);
+    case "array":
+      return hasNonStringPicklist(node.item);
+    case "object":
+      for (let i = 0; i < node.entries.length; i++) {
+        if (hasNonStringPicklist(node.entries[i].node)) {
+          return true;
+        }
+      }
+      return false;
+    default:
+      return false;
+  }
+}
+
 /**
  * Compiles a pure Valibot or Zod schema into an optimistic single-pass JS validator
- * with optional targeted primitive coercion. Returns `undefined` when the schema uses
- * unsupported features or `new Function` is unavailable (CSP / edge runtimes).
+ * along with exact-failure metadata indicating whether `FAST_VALIDATION_FAIL`
+ * guarantees the underlying schema (including primitive coercion) would also fail.
  */
-export function tryCompileFastValidator(
+export function tryCompileFastValidatorWithMeta(
   schema: unknown,
   allowCoercion: boolean,
-): FastValidatorFn | undefined {
+): CompiledFastValidator | undefined {
   const root = parseSchemaNode(schema);
   if (root === null) {
     return undefined;
   }
+  const exactFailure = !allowCoercion || !hasNonStringPicklist(root);
 
   const regexes: RegExp[] = [];
   let varCounter = 0;
@@ -849,10 +882,25 @@ export function tryCompileFastValidator(
       parseNum: typeof parseFiniteNumCoerce,
       regs: RegExp[],
     ) => FastValidatorFn;
-    return factory(FAST_VALIDATION_FAIL, parseFiniteNumCoerce, regexes);
+    return {
+      fn: factory(FAST_VALIDATION_FAIL, parseFiniteNumCoerce, regexes),
+      exactFailure,
+    };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Compiles a pure Valibot or Zod schema into an optimistic single-pass JS validator
+ * with optional targeted primitive coercion. Returns `undefined` when the schema uses
+ * unsupported features or `new Function` is unavailable (CSP / edge runtimes).
+ */
+export function tryCompileFastValidator(
+  schema: unknown,
+  allowCoercion: boolean,
+): FastValidatorFn | undefined {
+  return tryCompileFastValidatorWithMeta(schema, allowCoercion)?.fn;
 }
 
 function isFlatScalarNode(node: JitNode): boolean {

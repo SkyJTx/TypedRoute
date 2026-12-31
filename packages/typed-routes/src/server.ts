@@ -58,6 +58,7 @@ export {
   safeDecodeComponent,
   coercePrimitive,
   coerceRecord,
+  coerceRecordIfChanged,
   normalizeSearchParams,
   parseFastQueryString,
 } from "./schema/coercion";
@@ -69,6 +70,7 @@ export {
   validateData,
   validateDataAsync,
   evaluateRouteTarget,
+  hasFastValidator,
   isStandardSchema,
   isZodSchema,
   type CompiledValidator,

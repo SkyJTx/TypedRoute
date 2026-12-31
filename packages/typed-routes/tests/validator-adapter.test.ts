@@ -12,9 +12,11 @@ import {
   isStandardSchema,
   isZodSchema,
   evaluateRouteTarget,
+  hasFastValidator,
 } from "~/schema/validator-adapter";
-import { coercePrimitive, coerceRecord } from "~/schema/coercion";
+import { coercePrimitive, coerceRecord, coerceRecordIfChanged } from "~/schema/coercion";
 import { defineRoute } from "~/router/define-route";
+import { createPaths } from "~/router/cross-app";
 import { RouteValidationError } from "~/types/route-definition";
 import type {
   StandardSchemaV1,
@@ -24,6 +26,9 @@ import type {
 } from "~/types/type-validator";
 import type {
   ExtractPathParams,
+  ExtractRoutePaths,
+  FindRouteEntry,
+  PathsForMethod,
   RouteParamsFor,
   RouteSearchFor,
   NavigationArgs,
@@ -402,6 +407,248 @@ describe("Universal Validator Adapter", () => {
       expect(_pCatchAll.rest).toBe("a/b/c");
       expect(_navWithoutParams.search?.q).toBe("test");
       expect(_navWithParams.params?.optId).toBe(5);
+    });
+  });
+
+  describe("Lazy Stack-Free RouteValidationError & JIT Fast Path", () => {
+    it("preserves instanceof Error/RouteValidationError and lazily computes issues, message, stack, and toString", () => {
+      const factory = vi.fn(() => [{ message: "Expected number", path: "id" }]);
+      const err = new RouteValidationError("params", factory, {
+        rawParams: { id: "abc" },
+      });
+
+      expect(err).toBeInstanceOf(RouteValidationError);
+      expect(err).toBeInstanceOf(Error);
+      expect(err.name).toBe("RouteValidationError");
+      expect(err.target).toBe("params");
+      expect(factory).not.toHaveBeenCalled();
+
+      // Reading message triggers issues factory once and caches
+      expect(err.message).toBe("Route validation failed for params: Expected number");
+      expect(factory).toHaveBeenCalledTimes(1);
+      expect(err.issues).toEqual([{ message: "Expected number", path: "id" }]);
+      expect(factory).toHaveBeenCalledTimes(1);
+      expect(err.toString()).toBe(
+        "RouteValidationError: Route validation failed for params: Expected number",
+      );
+      expect(typeof err.stack).toBe("string");
+      expect(err.stack).toContain("RouteValidationError");
+
+      // Multi-issue message joining
+      const multi = new RouteValidationError("search", [
+        { message: "Invalid page", path: "page" },
+        { message: "Invalid sort", path: "sort" },
+      ]);
+      expect(multi.message).toBe(
+        "Route validation failed for search: Invalid page; Invalid sort",
+      );
+
+      // Default contexts avoid fresh empty object churn
+      expect(multi.rawParams).toEqual({});
+      expect(multi.rawSearch).toEqual({});
+
+      // Writable stack property
+      multi.stack = "custom-stack";
+      expect(multi.stack).toBe("custom-stack");
+    });
+
+    it("matches Valibot and Zod outputs across JIT fast path, coercion, picklists, strict/loose, and lazy context", () => {
+      const valibotSchema = v.object({
+        id: v.number(),
+        active: v.optional(v.boolean(), true),
+        role: v.picklist(["admin", "user"]),
+      });
+      const zodSchema = z.object({
+        id: z.number(),
+        tag: z.string().optional(),
+      });
+      const numericPicklistSchema = v.object({
+        tier: v.picklist([1, 2, 3]),
+      });
+      const strictSchema = v.strictObject({ id: v.number() });
+      const looseSchema = v.looseObject({ id: v.number() });
+
+      expect(hasFastValidator(valibotSchema)).toBe(true);
+      expect(hasFastValidator(zodSchema)).toBe(true);
+      expect(hasFastValidator((x: unknown) => x)).toBe(false);
+
+      // Valid Valibot with coercion & default
+      const [vOk, vErr] = evaluateRouteTarget("params", valibotSchema, {
+        id: "42",
+        role: "admin",
+      }, { rawParams: { id: "42", role: "admin" }, rawSearch: {} });
+      expect(vErr).toBeUndefined();
+      expect(vOk).toEqual({ id: 42, active: true, role: "admin" });
+
+      // Invalid Valibot with lazy context & lazy issues
+      const ctxFactory = vi.fn(() => ({
+        rawParams: { id: "nope", role: "admin" },
+        rawSearch: { tab: "info" },
+      }));
+      const [vFail, vFailErr] = evaluateRouteTarget("params", valibotSchema, {
+        id: "nope",
+        role: "admin",
+      }, ctxFactory);
+      expect(vFail).toBeUndefined();
+      expect(ctxFactory).toHaveBeenCalledTimes(1);
+      expect(vFailErr).toBeInstanceOf(RouteValidationError);
+      expect(vFailErr?.rawSearch).toEqual({ tab: "info" });
+      expect(vFailErr?.issues.length).toBeGreaterThan(0);
+
+      // Valid Zod
+      const [zOk, zErr] = evaluateRouteTarget("params", zodSchema, { id: "7" }, {
+        rawParams: { id: "7" },
+        rawSearch: {},
+      });
+      expect(zErr).toBeUndefined();
+      expect(zOk).toEqual({ id: 7 });
+
+      // Numeric picklist still falls back and coerces "2" -> 2
+      const [pOk, pErr] = evaluateRouteTarget("search", numericPicklistSchema, { tier: "2" }, {
+        rawParams: {},
+        rawSearch: { tier: "2" },
+      });
+      expect(pErr).toBeUndefined();
+      expect(pOk).toEqual({ tier: 2 });
+
+      // Strict rejects unknown keys, loose preserves them
+      const [, strictErr] = evaluateRouteTarget("search", strictSchema, {
+        id: "1",
+        extra: "x",
+      }, { rawParams: {}, rawSearch: { id: "1", extra: "x" } });
+      expect(strictErr).toBeInstanceOf(RouteValidationError);
+
+      const [looseOk, looseErr] = evaluateRouteTarget("search", looseSchema, {
+        id: "1",
+        extra: "x",
+      }, { rawParams: {}, rawSearch: { id: "1", extra: "x" } });
+      expect(looseErr).toBeUndefined();
+      expect(looseOk).toEqual({ id: 1, extra: "x" });
+
+      // coerceRecordIfChanged returns null when nothing changes
+      expect(coerceRecordIfChanged({ id: "invalid", name: "alice" })).toBeNull();
+      expect(coerceRecordIfChanged({ id: "42", name: "alice" })).toEqual({
+        id: 42,
+        name: "alice",
+      });
+    });
+
+    it("enforces required params on paths.build (local & cross-app) and scales past 60 routes without TS2589", () => {
+      const userRoute = defineRoute({
+        params: v.object({ id: v.number() }),
+        search: v.object({ tab: v.optional(v.string(), "a") }),
+      });
+      const manifest = [
+        { path: "/", page: true },
+        { path: "/optional/:optId?", page: true },
+        {
+          path: "/users/:id",
+          page: true,
+          $$route: { require: () => ({ route: userRoute }) },
+        },
+        { path: "/r01/:a", page: true },
+        { path: "/r02/:a", page: true },
+        { path: "/r03/:a", page: true },
+        { path: "/r04/:a", page: true },
+        { path: "/r05/:a", page: true },
+        { path: "/r06/:a", page: true },
+        { path: "/r07/:a", page: true },
+        { path: "/r08/:a", page: true },
+        { path: "/r09/:a", page: true },
+        { path: "/r10/:a", page: true },
+        { path: "/r11/:a", page: true },
+        { path: "/r12/:a", page: true },
+        { path: "/r13/:a", page: true },
+        { path: "/r14/:a", page: true },
+        { path: "/r15/:a", page: true },
+        { path: "/r16/:a", page: true },
+        { path: "/r17/:a", page: true },
+        { path: "/r18/:a", page: true },
+        { path: "/r19/:a", page: true },
+        { path: "/r20/:a", page: true },
+        { path: "/r21/:a", page: true },
+        { path: "/r22/:a", page: true },
+        { path: "/r23/:a", page: true },
+        { path: "/r24/:a", page: true },
+        { path: "/r25/:a", page: true },
+        { path: "/r26/:a", page: true },
+        { path: "/r27/:a", page: true },
+        { path: "/r28/:a", page: true },
+        { path: "/r29/:a", page: true },
+        { path: "/r30/:a", page: true },
+        { path: "/r31/:a", page: true },
+        { path: "/r32/:a", page: true },
+        { path: "/r33/:a", page: true },
+        { path: "/r34/:a", page: true },
+        { path: "/r35/:a", page: true },
+        { path: "/r36/:a", page: true },
+        { path: "/r37/:a", page: true },
+        { path: "/r38/:a", page: true },
+        { path: "/r39/:a", page: true },
+        { path: "/r40/:a", page: true },
+        { path: "/r41/:a", page: true },
+        { path: "/r42/:a", page: true },
+        { path: "/r43/:a", page: true },
+        { path: "/r44/:a", page: true },
+        { path: "/r45/:a", page: true },
+        { path: "/r46/:a", page: true },
+        { path: "/r47/:a", page: true },
+        { path: "/r48/:a", page: true },
+        { path: "/r49/:a", page: true },
+        { path: "/r50/:a", page: true },
+        { path: "/r51/:a", page: true },
+        { path: "/r52/:a", page: true },
+        { path: "/r53/:a", page: true },
+        { path: "/r54/:a", page: true },
+        { path: "/r55/:a", page: true },
+        { path: "/r56/:a", page: true },
+        { path: "/r57/:a", page: true },
+        { path: "/r58/:a", page: true },
+        { path: "/r59/:a", page: true },
+        { path: "/r60/:a", page: true, $GET: { require: () => ({ GET: () => "ok" }) } },
+      ] as const;
+      const admin = [{ path: "/audit/:reportId", page: true }] as const;
+      const paths = createPaths<typeof manifest, { admin: typeof admin }>({
+        admin: { baseUrl: "https://admin.example.com" },
+      });
+
+      // Valid static, optional, required local, and cross-app calls
+      expect(paths.build("/")).toBe("/");
+      expect(paths.build("/optional/:optId?")).toBe("/optional");
+      expect(paths.build("/users/:id", { params: { id: 1 }, search: { tab: "a" } })).toBe(
+        "/users/1?tab=a",
+      );
+      expect(paths.build("admin", "/audit/:reportId", { params: { reportId: "r1" } })).toBe(
+        "https://admin.example.com/audit/r1",
+      );
+
+      // Type-level scale sanity checks
+      type _AllPaths = ExtractRoutePaths<typeof manifest>;
+      type _Entry60 = FindRouteEntry<typeof manifest, "/r60/:a">;
+      type _GetPaths = PathsForMethod<typeof manifest, "GET">;
+      const _checkPath: _AllPaths = "/r60/:a";
+      const _checkGet: _GetPaths = "/r60/:a";
+      const _checkEntry: _Entry60["path"] = "/r60/:a";
+      expect([_checkPath, _checkGet, _checkEntry]).toEqual(["/r60/:a", "/r60/:a", "/r60/:a"]);
+
+      // Compile-time safety checks
+      const _typeChecks = () => {
+        // @ts-expect-error path typo
+        paths.build("/nonexistent");
+        // @ts-expect-error missing required param options (local)
+        paths.build("/users/:id");
+        // @ts-expect-error missing params property (local)
+        paths.build("/users/:id", {});
+        // @ts-expect-error wrong param type
+        paths.build("/users/:id", { params: { id: "not-a-number" } });
+        // @ts-expect-error wrong search value type
+        paths.build("/users/:id", { params: { id: 1 }, search: { tab: 123 } });
+        // @ts-expect-error unknown search key
+        paths.build("/users/:id", { params: { id: 1 }, search: { nope: "x" } });
+        // @ts-expect-error missing required param options (cross-app)
+        paths.build("admin", "/audit/:reportId");
+      };
+      expect(typeof _typeChecks).toBe("function");
     });
   });
 });

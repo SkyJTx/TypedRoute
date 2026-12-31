@@ -48,12 +48,14 @@ const PARAM_PATTERN_SOURCE =
 export const MAX_BUILDER_CACHE_SIZE = 2048;
 
 const builderCache = new Map<string, CompiledPathBuilder>();
+const staticUrlCache = new Map<string, string>();
 
 /**
  * Resets the in-memory compiled route builder cache.
  */
 export function clearBuilderCache(): void {
   builderCache.clear();
+  staticUrlCache.clear();
 }
 
 /**
@@ -241,6 +243,13 @@ export function compilePathBuilder(pattern: string): CompiledPathBuilder {
       staticPath += segments[i].text;
     }
     staticPath = normalizePathnameSlashes(staticPath || "/");
+    if (staticUrlCache.size >= MAX_BUILDER_CACHE_SIZE) {
+      const oldestStaticKey = staticUrlCache.keys().next().value;
+      if (oldestStaticKey !== undefined) {
+        staticUrlCache.delete(oldestStaticKey);
+      }
+    }
+    staticUrlCache.set(pattern, staticPath);
 
     return function buildStaticUrl(
       _params?: Record<string, unknown>,
@@ -427,6 +436,18 @@ export function inspectPathBuilder(pattern: string): PathBuilderDebugInfo {
   };
 }
 
+function getOrCompileBuilder(pattern: string): CompiledPathBuilder {
+  const builder = compilePathBuilder(pattern);
+  if (builderCache.size >= MAX_BUILDER_CACHE_SIZE) {
+    const oldestKey = builderCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      builderCache.delete(oldestKey);
+    }
+  }
+  builderCache.set(pattern, builder);
+  return builder;
+}
+
 /**
  * Builds a URL pathname, search query, and hash from a route pattern and parameters.
  */
@@ -438,19 +459,14 @@ export function buildUrl(
     hash?: string;
   },
 ): string {
-  let builder = builderCache.get(pattern);
-  if (builder === undefined) {
-    builder = compilePathBuilder(pattern);
-    if (builderCache.size >= MAX_BUILDER_CACHE_SIZE) {
-      const oldestKey = builderCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        builderCache.delete(oldestKey);
-      }
+  if (options === undefined) {
+    const cachedStatic = staticUrlCache.get(pattern);
+    if (cachedStatic !== undefined) {
+      return cachedStatic;
     }
-    builderCache.set(pattern, builder);
-  }
-  if (!options) {
+    const builder = builderCache.get(pattern) ?? getOrCompileBuilder(pattern);
     return builder();
   }
+  const builder = builderCache.get(pattern) ?? getOrCompileBuilder(pattern);
   return builder(options.params, options.search, options.hash);
 }

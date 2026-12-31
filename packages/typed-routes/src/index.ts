@@ -46,6 +46,8 @@ export type {
   ExtractPathParams,
   Simplify,
   ExtractRoutePaths,
+  HasRequiredParams,
+  ParamsOptionField,
   RouteParamsFor,
   RouteSearchFor,
   NavigationArgs,
@@ -70,6 +72,7 @@ export type {
   ExternalAppConfig,
   CrossAppConfigs,
   PathBuildOptions,
+  PathBuildArgs,
   CrossAppNavigationArgs,
   TypedPaths,
 } from "./types/cross-app";
@@ -116,6 +119,7 @@ export {
   safeDecodeComponent,
   coercePrimitive,
   coerceRecord,
+  coerceRecordIfChanged,
   normalizeSearchParams,
   parseFastQueryString,
 } from "./schema/coercion";
@@ -127,6 +131,7 @@ export {
   validateData,
   validateDataAsync,
   evaluateRouteTarget,
+  hasFastValidator,
   isStandardSchema,
   isZodSchema,
   type CompiledValidator,
