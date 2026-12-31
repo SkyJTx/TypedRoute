@@ -82,6 +82,8 @@ export function SearchToolbar() {
 
 > **Good to know**:
 >
+> - Omitting `params` (or the entire `options` argument) on routes with required dynamic segments (`:id`, `*rest`, `[...catchAll]`) is a compile-time error across `<Link>`, `useNavigate()`, and `paths.build()` for both local and cross-app targets. Static routes and optional-only parameter routes (`:optId?`) remain callable without an options object.
+> - Route manifest lookup (`FindRouteEntry`, `RouteParamsFor`, `RouteSearchFor`) uses an O(1) mapped key table rather than linear tuple recursion, scaling cleanly past 300+ routes without hitting `TS2589`.
 > - If a route defines `params: v.object({ id: v.number() })` in `defineRoute`, `RouteParamsFor` infers `{ id: number }`.
 > - If a dynamic route `/posts/:slug` does **not** export `defineRoute({ params })`, `RouteParamsFor` automatically falls back to `ExtractPathParams<"/posts/:slug">`, inferring `{ slug: string | number }`.
 > - `RouteSearchFor` automatically wraps schema output keys in `Partial<...>`, allowing callers to omit keys that have schema defaults (`v.optional(v.string(), "")`).

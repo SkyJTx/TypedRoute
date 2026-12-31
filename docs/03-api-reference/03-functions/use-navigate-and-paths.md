@@ -77,7 +77,7 @@ const href = buildUrl("/users/:id", {
 
 ### Route Builder Caching & Lifecycle
 
-`buildUrl` compiles route patterns into optimized template functions on first access and stores them in a bounded native `Map` capped at `MAX_BUILDER_CACHE_SIZE` (default: 2,048 entries) using O(1) FIFO eviction.
+`buildUrl` compiles route patterns into optimized template functions on first access and stores them in a bounded native `Map` capped at `MAX_BUILDER_CACHE_SIZE` (default: 2,048 entries) using O(1) FIFO eviction. Pure static patterns are also stored in a bounded `staticUrlCache` so zero-options `buildUrl("/static/path")` calls return the pre-normalized string in a single `Map.get`.
 
 ```ts
 import { clearBuilderCache, getBuilderCacheSize, MAX_BUILDER_CACHE_SIZE } from "@skyjt/typed-routes";
@@ -85,7 +85,7 @@ import { clearBuilderCache, getBuilderCacheSize, MAX_BUILDER_CACHE_SIZE } from "
 console.log(MAX_BUILDER_CACHE_SIZE); // 2048
 console.log(getBuilderCacheSize());  // e.g. 42
 
-// Reset cache if needed (e.g. between isolated test suites or server restarts)
+// Reset both builder and static URL caches if needed (e.g. between isolated test suites or server restarts)
 clearBuilderCache();
 ```
 
@@ -120,7 +120,7 @@ if (result.success) {
 | `data` | `T \| undefined` | The validated (and coerced) output when `success === true`. |
 | `issues` | `ReadonlyArray<{ message: string; path?: string }> \| undefined` | Normalized validation issues when `success === false`. |
 
-> **Good to know**: `validateData` uses a two-step strategy: it first validates `rawInput` directly without allocation; only if direct validation fails and `rawInput` is a record does it run `coerceRecord(rawInput)` (converting numeric strings like `"42"` to `42` and boolean strings `"true"`/`"false"` to booleans) and re-validate.
+> **Good to know**: For pure Valibot and Zod schemas, `validateData` and `evaluateRouteTarget` automatically run a compiled single-pass JIT validator (checkable via `hasFastValidator(schema)`) that validates and coerces primitive strings in one pass. When falling back to the underlying schema library, `validateData` runs direct validation first and uses `coerceRecordIfChanged(rawInput)` so uncoercible inputs never trigger redundant second validation passes.
 
 ---
 
@@ -169,6 +169,8 @@ const [data, error] = await api.get("/api/users/:id", {
 
 | Version | Changes |
 | :--- | :--- |
+| `v0.11.0` | Replaced recursive manifest tuple peeling with O(1) `RouteEntryMap` type lookup (eliminating `TS2589` at `N ≥ 50`), tightened `TypedPaths.build` (`PathBuildOptions` / `PathBuildArgs`) and `TypedNavigateFn` to reject missing required params at compile time, integrated JIT fast validation (`hasFastValidator`, `coerceRecordIfChanged`) and stack-free lazy `RouteValidationError` into `validateData` / `evaluateRouteTarget`, and added bounded `staticUrlCache` to `buildUrl`. |
+| `v0.10.0` | Added sync-first compiled router (`createMiddleware`, `createFetchHandler`), JIT schema compiler, native Bun/Node server adapters, lazy OpenAPI splitting, and subpath exports. |
 | `v0.9.1` | Added executable URI scheme rejection (`TypeError`), leading `//` normalization in `useNavigate`, `joinBaseAndPath`, and `navigateCrossApp`, `"noopener,noreferrer"` window features on `window.open`, and `Object.hasOwn` guards in `serializeFastQuery`. |
 | `v0.9.0` | Added `createPaths`, `buildCrossAppUrl`, `navigateCrossApp`, 3-argument cross-app `useNavigate(app, to, options?)` overloads, and `createClient<typeof routes>()` returning `[data, error]` tuples with RFC 9457 `ProblemDetails`. |
 | `v0.6.3` | Replaced `LruCache` wrapper with bounded native `Map` FIFO eviction, added single-parameter builder specialization (`buildSingleRequiredParamUrl`), and added IEEE-754 finite numeric parameter validation (`RangeError` on `NaN` / `Infinity / -Infinity`). |

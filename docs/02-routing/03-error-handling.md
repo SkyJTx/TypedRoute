@@ -82,7 +82,8 @@ export default function UserDetailPage() {
 ### Why `RouteAccessorTuple` is Solid 2 Best Practice
 
 - **Idiomatic Setup**: Unpacked once at component setup (`const [params, paramsError] = route.useParams()`), matching `createSignal` and `createResource`.
-- **Fine-Grained Independence**: `params()` and `paramsError()` are independent `createMemo` signals. When navigating between valid sibling parameters (`/users/1` -> `/users/2`), `paramsError()` remains `undefined` and only fine-grained bindings inside `<Show>` update, with zero component or DOM remounting.
+- **Fine-Grained Independence**: `params()` and `paramsError()` are independent `createMemo` signals on the client (and zero-memo lazy closures during SSR). When navigating between valid sibling parameters (`/users/1` -> `/users/2`), `paramsError()` remains `undefined` and only fine-grained bindings inside `<Show>` update, with zero component or DOM remounting.
+- **Stack-Free Lazy `RouteValidationError`**: Validation failures construct `RouteValidationError` without capturing a native stack trace upfront while still satisfying `instanceof RouteValidationError` and `instanceof Error`. `.issues`, `.message`, and `.stack` are computed and cached lazily on first read, keeping invalid-parameter error paths fast during SSR and client navigation.
 - **Type-Safe Narrowing**: Inside `<Show when={params()}>`, the keyed render prop `validParams` is typed as `Accessor<TParams>` (`Accessor<{ id: number }>`).
 - **Reactivity in Effects**: In `createEffect`:
 
