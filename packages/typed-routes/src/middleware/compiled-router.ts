@@ -33,7 +33,13 @@ import {
   HANDLER_FLAG_HAS_RESPONSES_SCHEMA,
 } from "~/debug/inspect";
 import { getAPIHandlerMeta, type CompiledAPIHandlerMeta } from "~/router/api-handler";
-import { HttpError, STATIC_JSON_200_INIT, getTypedResponseBody } from "~/router/api-response";
+import {
+  HttpError,
+  STATIC_JSON_200_INIT,
+  enterNoResponseValidation,
+  exitNoResponseValidation,
+  getTypedResponseBody,
+} from "~/router/api-response";
 import {
   bunAdapter,
   nodeAdapter,
@@ -70,8 +76,10 @@ import {
 } from "./request-parsers";
 import {
   APIRequestEvent,
+  LAZY_SEARCH_STR,
   UNSET_EVENT_FIELD,
   attachLazyHeadersAndCookies,
+  extractSearchStrFromUrl,
 } from "./request-event";
 import { parseFastUrl, sanitizeDirtyPathname, stripPathBase } from "./url-scanner";
 import type {
@@ -84,9 +92,14 @@ export type CompiledRouteDispatcher = (
   eventOrRequest: MiddlewareInput,
   request: Request,
   params: Record<string, string | undefined>,
-  searchStr: string,
+  searchStr: string | typeof LAZY_SEARCH_STR,
   next: MiddlewareNext,
 ) => Response | Promise<Response>;
+
+interface CompiledDispatcherResult {
+  readonly dispatcher: CompiledRouteDispatcher;
+  readonly needsSearch: boolean;
+}
 
 export interface CompiledMethodRouteEntry {
   readonly method: HttpMethod;
@@ -96,6 +109,7 @@ export interface CompiledMethodRouteEntry {
   readonly isWildcard: boolean;
   readonly isPage: boolean;
   readonly isValidationOnlyPage: boolean;
+  readonly needsSearch: boolean;
   readonly dispatcher: CompiledRouteDispatcher;
 }
 
@@ -268,12 +282,21 @@ function countSlashesFrom(path: string, slashIdx: number): number {
   return count;
 }
 
+function resolveSearchStr(
+  searchStr: string | typeof LAZY_SEARCH_STR,
+  request: Request,
+): string {
+  return searchStr === LAZY_SEARCH_STR
+    ? extractSearchStrFromUrl(request.url)
+    : searchStr;
+}
+
 function matchAndDispatchDynamic(
   root: DynamicRouteNode,
   pathname: string,
   eventOrRequest: MiddlewareInput,
   request: Request,
-  searchStr: string,
+  searchStr: string | typeof LAZY_SEARCH_STR,
   next: MiddlewareNext,
 ): Response | Promise<Response> {
   const pathLen = pathname.length;
@@ -377,7 +400,7 @@ function passthroughDispatcher(
   _eventOrRequest: MiddlewareInput,
   _request: Request,
   _params: Record<string, string | undefined>,
-  _searchStr: string,
+  _searchStr: string | typeof LAZY_SEARCH_STR,
   next: MiddlewareNext,
 ): Response | Promise<Response> {
   return next();
@@ -628,7 +651,7 @@ function createEventForDispatch(
   request: Request,
   params: Record<string, string | undefined>,
   search: unknown,
-  searchStr: string,
+  searchStr: string | typeof LAZY_SEARCH_STR,
   headers: unknown,
   cookies: unknown,
   adapter: RuntimeAdapter,
@@ -650,12 +673,12 @@ function createEventForDispatch(
   const event = resolveRequestEvent(eventOrRequest, request, getEvent);
   event.request = request;
   event.params = params as Record<string, string>;
-  event.search =
-    search === UNSET_EVENT_FIELD
-      ? searchStr
-        ? adapter.parseQuery(searchStr)
-        : EMPTY_RECORD
-      : search;
+  if (search === UNSET_EVENT_FIELD) {
+    const resolvedSearchStr = resolveSearchStr(searchStr, request);
+    event.search = resolvedSearchStr ? adapter.parseQuery(resolvedSearchStr) : EMPTY_RECORD;
+  } else {
+    event.search = search;
+  }
   if (headers !== UNSET_EVENT_FIELD) {
     event.headers = headers;
   }
@@ -679,7 +702,7 @@ function compileSpecializedDispatcher(
   adapter: RuntimeAdapter,
   getEvent: (req?: Request) => APIEvent,
   isFetchMode: boolean,
-): CompiledRouteDispatcher {
+): CompiledDispatcherResult {
   const routeFlags = meta.flags;
   const hFlags = handlerMeta !== undefined ? handlerMeta.flags : 0;
   const hasRouteSchemasOrMw = (routeFlags & ACTIVE_ROUTE_SCHEMA_MASK) !== 0;
@@ -688,56 +711,68 @@ function compileSpecializedDispatcher(
   // Tier 1 & Tier 2: Raw API route (zero schemas, zero middleware, zero response schema)
   if (!hasRouteSchemasOrMw && !hasHandlerSchemasOrMw) {
     if (handlerFn.length === 0) {
-      return function dispatchRawZeroArg(
-        _eventOrRequest,
-        request,
-        _params,
-        _searchStr,
-        next,
-      ) {
-        try {
-          const result = handlerFn();
-          if (result instanceof Response) {
-            return result;
+      return {
+        needsSearch: false,
+        dispatcher: function dispatchRawZeroArg(
+          _eventOrRequest,
+          request,
+          _params,
+          _searchStr,
+          next,
+        ) {
+          try {
+            enterNoResponseValidation();
+            const result = handlerFn();
+            exitNoResponseValidation();
+            if (result instanceof Response) {
+              return result;
+            }
+            return finalizeNonResponseResult(
+              result,
+              method,
+              isPage,
+              request,
+              { request },
+              options,
+              next,
+            );
+          } catch (err) {
+            exitNoResponseValidation();
+            return handleThrownRouteError(err, options, request, { request });
           }
-          return finalizeNonResponseResult(
-            result,
-            method,
-            isPage,
-            request,
-            { request },
-            options,
-            next,
-          );
-        } catch (err) {
-          return handleThrownRouteError(err, options, request, { request });
-        }
+        },
       };
     }
 
-    return function dispatchRaw(eventOrRequest, request, params, searchStr, next) {
-      const event = createEventForDispatch(
-        eventOrRequest,
-        request,
-        params,
-        UNSET_EVENT_FIELD,
-        searchStr,
-        UNSET_EVENT_FIELD,
-        UNSET_EVENT_FIELD,
-        adapter,
-        options,
-        getEvent,
-        isFetchMode,
-      );
-      try {
-        const result = handlerFn(event);
-        if (result instanceof Response) {
-          return result;
+    return {
+      needsSearch: false,
+      dispatcher: function dispatchRaw(eventOrRequest, request, params, searchStr, next) {
+        const event = createEventForDispatch(
+          eventOrRequest,
+          request,
+          params,
+          UNSET_EVENT_FIELD,
+          searchStr,
+          UNSET_EVENT_FIELD,
+          UNSET_EVENT_FIELD,
+          adapter,
+          options,
+          getEvent,
+          isFetchMode,
+        );
+        try {
+          enterNoResponseValidation();
+          const result = handlerFn(event);
+          exitNoResponseValidation();
+          if (result instanceof Response) {
+            return result;
+          }
+          return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
+        } catch (err) {
+          exitNoResponseValidation();
+          return handleThrownRouteError(err, options, request, event);
         }
-        return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
-      } catch (err) {
-        return handleThrownRouteError(err, options, request, event);
-      }
+      },
     };
   }
 
@@ -981,6 +1016,38 @@ function compileSpecializedDispatcher(
     request: Request,
     next: MiddlewareNext,
   ): Response | Promise<Response> {
+    if (responseValidators === undefined) {
+      try {
+        enterNoResponseValidation();
+        const result = handlerFn(event);
+        exitNoResponseValidation();
+        if (isThenable(result)) {
+          return Promise.resolve(result).then(
+            (resolved) =>
+              validateAndFinalizeResponse(
+                resolved,
+                rawParams,
+                rawSearch,
+                eventOrRequest,
+                request,
+                next,
+              ),
+            (err) => handleThrownRouteError(err, options, request, event),
+          );
+        }
+        return validateAndFinalizeResponse(
+          result,
+          rawParams,
+          rawSearch,
+          eventOrRequest,
+          request,
+          next,
+        );
+      } catch (err) {
+        exitNoResponseValidation();
+        return handleThrownRouteError(err, options, request, event);
+      }
+    }
     try {
       const result = handlerFn(event);
       if (isThenable(result)) {
@@ -1026,7 +1093,7 @@ function compileSpecializedDispatcher(
     eventOrRequest: MiddlewareInput,
     request: Request,
     rawParams: Record<string, string | undefined>,
-    searchStr: string,
+    searchStr: string | typeof LAZY_SEARCH_STR,
     rawSearch: Record<string, unknown> | undefined,
     validatedParams: Record<string, string | undefined>,
     validatedSearch: unknown,
@@ -1045,7 +1112,8 @@ function compileSpecializedDispatcher(
 
     const getRawSearch = (): Record<string, unknown> => {
       if (curRawSearch === undefined) {
-        curRawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
+        const s = resolveSearchStr(searchStr, request);
+        curRawSearch = s ? adapter.parseQuery(s) : EMPTY_RECORD;
       }
       return curRawSearch;
     };
@@ -1261,7 +1329,7 @@ function compileSpecializedDispatcher(
     eventOrRequest: MiddlewareInput,
     request: Request,
     rawParams: Record<string, string | undefined>,
-    searchStr: string,
+    searchStr: string | typeof LAZY_SEARCH_STR,
     next: MiddlewareNext,
   ): Response | Promise<Response> {
     let validatedParams = rawParams;
@@ -1269,6 +1337,14 @@ function compileSpecializedDispatcher(
     let validatedSearch: unknown = UNSET_EVENT_FIELD;
     let validatedHeaders: unknown = UNSET_EVENT_FIELD;
     let validatedCookies: unknown = UNSET_EVENT_FIELD;
+
+    const getOrParseRawSearch = (): Record<string, unknown> => {
+      if (rawSearch === undefined) {
+        const s = resolveSearchStr(searchStr, request);
+        rawSearch = s ? adapter.parseQuery(s) : EMPTY_RECORD;
+      }
+      return rawSearch;
+    };
 
     if (paramsVal !== undefined) {
       let fastOk = false;
@@ -1301,8 +1377,7 @@ function compileSpecializedDispatcher(
           );
         }
         if (!pOutcome.success) {
-          rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
-          return failVal("params", pOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next);
+          return failVal("params", pOutcome.issues ?? [], rawParams, getOrParseRawSearch(), eventOrRequest, request, next);
         }
         validatedParams = pOutcome.data as Record<string, string | undefined>;
       }
@@ -1311,16 +1386,16 @@ function compileSpecializedDispatcher(
     if (routeSearchVal !== undefined) {
       let fastOk = false;
       if (fastRouteQueryParser !== undefined) {
-        const fastOut = fastRouteQueryParser(searchStr);
+        const fastOut = fastRouteQueryParser(resolveSearchStr(searchStr, request));
         if (fastOut !== FAST_VALIDATION_FAIL) {
           validatedSearch = fastOut;
           fastOk = true;
         }
       }
       if (!fastOk) {
-        rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
+        const parsedSearch = getOrParseRawSearch();
         if (fastRouteSearchVal !== undefined) {
-          const fastOut = fastRouteSearchVal(rawSearch);
+          const fastOut = fastRouteSearchVal(parsedSearch);
           if (fastOut !== FAST_VALIDATION_FAIL) {
             validatedSearch = fastOut;
             fastOk = true;
@@ -1387,8 +1462,7 @@ function compileSpecializedDispatcher(
           );
         }
         if (!hOutcome.success) {
-          rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-          return failVal("headers", hOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+          return failVal("headers", hOutcome.issues ?? [], rawParams, getOrParseRawSearch(), eventOrRequest, request, next, {
             rawHeaders,
           });
         }
@@ -1428,8 +1502,7 @@ function compileSpecializedDispatcher(
           );
         }
         if (!cOutcome.success) {
-          rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-          return failVal("cookies", cOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+          return failVal("cookies", cOutcome.issues ?? [], rawParams, getOrParseRawSearch(), eventOrRequest, request, next, {
             rawCookies,
           });
         }
@@ -1481,16 +1554,16 @@ function compileSpecializedDispatcher(
       if (hSearchVal !== undefined) {
         let fastOk = false;
         if (fastHQueryParser !== undefined && rawSearch === undefined) {
-          const fastOut = fastHQueryParser(searchStr);
+          const fastOut = fastHQueryParser(resolveSearchStr(searchStr, request));
           if (fastOut !== FAST_VALIDATION_FAIL) {
             event.search = fastOut;
             fastOk = true;
           }
         }
         if (!fastOk) {
-          rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
+          const parsedSearch = getOrParseRawSearch();
           if (fastHSearchVal !== undefined) {
-            const fastOut = fastHSearchVal(rawSearch);
+            const fastOut = fastHSearchVal(parsedSearch);
             if (fastOut !== FAST_VALIDATION_FAIL) {
               event.search = fastOut;
               fastOk = true;
@@ -1557,8 +1630,7 @@ function compileSpecializedDispatcher(
             );
           }
           if (!hOutcome.success) {
-            rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-            return failVal("headers", hOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+            return failVal("headers", hOutcome.issues ?? [], rawParams, getOrParseRawSearch(), eventOrRequest, request, next, {
               rawHeaders,
             });
           }
@@ -1598,8 +1670,7 @@ function compileSpecializedDispatcher(
             );
           }
           if (!cOutcome.success) {
-            rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-            return failVal("cookies", cOutcome.issues ?? [], rawParams, rawSearch, eventOrRequest, request, next, {
+            return failVal("cookies", cOutcome.issues ?? [], rawParams, getOrParseRawSearch(), eventOrRequest, request, next, {
               rawCookies,
             });
           }
@@ -1683,33 +1754,39 @@ function compileSpecializedDispatcher(
     responseValidators === undefined;
 
   if (hasOnlyParams) {
-    return function dispatchParamsOnly(eventOrRequest, request, rawParams, searchStr, next) {
-      const vp = fastParamsVal(rawParams);
-      if (vp === FAST_VALIDATION_FAIL) {
-        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
-      }
-      const event = createEventForDispatch(
-        eventOrRequest,
-        request,
-        vp as Record<string, string | undefined>,
-        UNSET_EVENT_FIELD,
-        searchStr,
-        UNSET_EVENT_FIELD,
-        UNSET_EVENT_FIELD,
-        adapter,
-        options,
-        getEvent,
-        isFetchMode,
-      );
-      try {
-        const result = handlerFn(event);
-        if (result instanceof Response) {
-          return result;
+    return {
+      needsSearch: false,
+      dispatcher: function dispatchParamsOnly(eventOrRequest, request, rawParams, searchStr, next) {
+        const vp = fastParamsVal(rawParams);
+        if (vp === FAST_VALIDATION_FAIL) {
+          return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
         }
-        return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
-      } catch (err) {
-        return handleThrownRouteError(err, options, request, event);
-      }
+        const event = createEventForDispatch(
+          eventOrRequest,
+          request,
+          vp as Record<string, string | undefined>,
+          UNSET_EVENT_FIELD,
+          searchStr,
+          UNSET_EVENT_FIELD,
+          UNSET_EVENT_FIELD,
+          adapter,
+          options,
+          getEvent,
+          isFetchMode,
+        );
+        try {
+          enterNoResponseValidation();
+          const result = handlerFn(event);
+          exitNoResponseValidation();
+          if (result instanceof Response) {
+            return result;
+          }
+          return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
+        } catch (err) {
+          exitNoResponseValidation();
+          return handleThrownRouteError(err, options, request, event);
+        }
+      },
     };
   }
 
@@ -1727,33 +1804,40 @@ function compileSpecializedDispatcher(
     responseValidators === undefined;
 
   if (hasOnlyRouteSearch) {
-    return function dispatchRouteSearchOnly(eventOrRequest, request, rawParams, searchStr, next) {
-      const vs = fastRouteQueryParser(searchStr);
-      if (vs === FAST_VALIDATION_FAIL) {
-        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
-      }
-      const event = createEventForDispatch(
-        eventOrRequest,
-        request,
-        rawParams,
-        vs,
-        searchStr,
-        UNSET_EVENT_FIELD,
-        UNSET_EVENT_FIELD,
-        adapter,
-        options,
-        getEvent,
-        isFetchMode,
-      );
-      try {
-        const result = handlerFn(event);
-        if (result instanceof Response) {
-          return result;
+    return {
+      needsSearch: true,
+      dispatcher: function dispatchRouteSearchOnly(eventOrRequest, request, rawParams, searchStr, next) {
+        const resolvedSearchStr = resolveSearchStr(searchStr, request);
+        const vs = fastRouteQueryParser(resolvedSearchStr);
+        if (vs === FAST_VALIDATION_FAIL) {
+          return dispatchValidated(eventOrRequest, request, rawParams, resolvedSearchStr, next);
         }
-        return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
-      } catch (err) {
-        return handleThrownRouteError(err, options, request, event);
-      }
+        const event = createEventForDispatch(
+          eventOrRequest,
+          request,
+          rawParams,
+          vs,
+          LAZY_SEARCH_STR,
+          UNSET_EVENT_FIELD,
+          UNSET_EVENT_FIELD,
+          adapter,
+          options,
+          getEvent,
+          isFetchMode,
+        );
+        try {
+          enterNoResponseValidation();
+          const result = handlerFn(event);
+          exitNoResponseValidation();
+          if (result instanceof Response) {
+            return result;
+          }
+          return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
+        } catch (err) {
+          exitNoResponseValidation();
+          return handleThrownRouteError(err, options, request, event);
+        }
+      },
     };
   }
 
@@ -1775,49 +1859,154 @@ function compileSpecializedDispatcher(
     const maxBodySize = options.maxBodySize ?? DEFAULT_MAX_BODY_SIZE;
     const useDirectRequestJson = adapter === bunAdapter || adapter === standardAdapter;
     const readJsonFn = adapter.readJson;
+    const hasCustomGetEvent = options.getEvent !== undefined;
     const tooLargeMessage = `Request body exceeds maximum allowed size of ${maxBodySize} bytes`;
+
+    const parseSearchForFail = (
+      searchStr: string | typeof LAZY_SEARCH_STR,
+      request: Request,
+    ): Record<string, unknown> => {
+      const s = resolveSearchStr(searchStr, request);
+      return s ? adapter.parseQuery(s) : EMPTY_RECORD;
+    };
 
     const failInvalidJson = (
       eventOrRequest: MiddlewareInput,
       request: Request,
       rawParams: Record<string, string | undefined>,
-      searchStr: string,
+      searchStr: string | typeof LAZY_SEARCH_STR,
       next: MiddlewareNext,
     ) =>
       failVal(
         "body",
         [{ message: "Invalid JSON payload in request body" }],
         rawParams,
-        searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
+        parseSearchForFail(searchStr, request),
         eventOrRequest,
         request,
         next,
       );
 
-    const handleParsedJson = (
-      rawBody: unknown,
-      eventOrRequest: MiddlewareInput,
-      request: Request,
-      rawParams: Record<string, string | undefined>,
-      searchStr: string,
-      next: MiddlewareNext,
-    ): Response | Promise<Response> => {
-      const vb = fastStrictBodyVal(rawBody);
-      if (vb === FAST_VALIDATION_FAIL) {
-        return Promise.resolve(hBodyVal(rawBody, false)).then((bRes) => {
+    return {
+      needsSearch: false,
+      dispatcher: async function dispatchBodyOnlyJson(
+        eventOrRequest,
+        request,
+        rawParams,
+        searchStr,
+        next,
+      ): Promise<Response> {
+        const headers = request.headers;
+        const ctHeader = headers.get("content-type");
+        if (
+          ctHeader !== null &&
+          ctHeader.length > 0 &&
+          ctHeader !== "application/json" &&
+          !ctHeader.startsWith("application/json;")
+        ) {
+          return await dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+        }
+
+        let rawBody: unknown;
+        let usedNativeJson = false;
+        const clHeader = headers.get("content-length");
+        if (clHeader !== null && clHeader.length > 0) {
+          const cl = +clHeader;
+          if (cl > maxBodySize) {
+            return await failVal(
+              "body",
+              [{ message: tooLargeMessage }],
+              rawParams,
+              parseSearchForFail(searchStr, request),
+              eventOrRequest,
+              request,
+              next,
+            );
+          }
+          if (cl > 0 && headers.get("transfer-encoding") === null) {
+            try {
+              rawBody = useDirectRequestJson
+                ? await request.json()
+                : readJsonFn
+                  ? await readJsonFn(request)
+                  : await request.json();
+            } catch {
+              return await failInvalidJson(eventOrRequest, request, rawParams, searchStr, next);
+            }
+            usedNativeJson = true;
+          } else if (
+            cl === 0 &&
+            clHeader.trim().length > 0 &&
+            headers.get("transfer-encoding") === null
+          ) {
+            return await dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+          }
+        }
+
+        if (!usedNativeJson) {
+          if (request.body == null) {
+            return await dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
+          }
+          if (!Number.isFinite(maxBodySize)) {
+            try {
+              rawBody = useDirectRequestJson
+                ? await request.json()
+                : readJsonFn
+                  ? await readJsonFn(request)
+                  : await request.json();
+            } catch {
+              return await failInvalidJson(eventOrRequest, request, rawParams, searchStr, next);
+            }
+          } else {
+            rawBody = await readBoundedJsonDirect(request, maxBodySize);
+            if (rawBody === BODY_PARSE_TOO_LARGE) {
+              return await failVal(
+                "body",
+                [{ message: tooLargeMessage }],
+                rawParams,
+                parseSearchForFail(searchStr, request),
+                eventOrRequest,
+                request,
+                next,
+              );
+            }
+            if (rawBody === BODY_PARSE_INVALID_JSON) {
+              return await failInvalidJson(eventOrRequest, request, rawParams, searchStr, next);
+            }
+            if (rawBody === BODY_PARSE_STREAM_ERROR) {
+              return await failVal(
+                "body",
+                [{ message: "Failed to read request body stream" }],
+                rawParams,
+                parseSearchForFail(searchStr, request),
+                eventOrRequest,
+                request,
+                next,
+              );
+            }
+          }
+        }
+
+        let validatedBody = fastStrictBodyVal(rawBody);
+        if (validatedBody === FAST_VALIDATION_FAIL) {
+          const bRes = await hBodyVal(rawBody, false);
           if (!bRes.success) {
-            return failVal(
+            return await failVal(
               "body",
               bRes.issues ?? [],
               rawParams,
-              searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
+              parseSearchForFail(searchStr, request),
               eventOrRequest,
               request,
               next,
               { rawBody },
             );
           }
-          const event = isFetchMode
+          validatedBody = bRes.data;
+        }
+
+        const event =
+          isFetchMode || (!hasCustomGetEvent && eventOrRequest instanceof Request)
             ? (new APIRequestEvent(
                 request,
                 rawParams,
@@ -1840,142 +2029,35 @@ function compileSpecializedDispatcher(
                 getEvent,
                 false,
               );
-          event.body = bRes.data;
-          return invokeHandlerAndFinalize(
+        event.body = validatedBody;
+        try {
+          enterNoResponseValidation();
+          const result = handlerFn(event);
+          exitNoResponseValidation();
+          if (result instanceof Response) {
+            return result;
+          }
+          return await finalizeNonResponseResult(
+            result,
+            method,
+            isPage,
+            request,
             event,
-            rawParams,
-            EMPTY_RECORD,
-            eventOrRequest,
-            request,
-            next,
-          );
-        });
-      }
-      const event = isFetchMode
-        ? (new APIRequestEvent(
-            request,
-            rawParams,
-            UNSET_EVENT_FIELD,
-            searchStr,
-            UNSET_EVENT_FIELD,
-            UNSET_EVENT_FIELD,
-            adapter,
-          ) as unknown as APIEvent)
-        : createEventForDispatch(
-            eventOrRequest,
-            request,
-            rawParams,
-            UNSET_EVENT_FIELD,
-            searchStr,
-            UNSET_EVENT_FIELD,
-            UNSET_EVENT_FIELD,
-            adapter,
             options,
-            getEvent,
-            false,
-          );
-      event.body = vb;
-      try {
-        const result = handlerFn(event);
-        if (result instanceof Response) {
-          return result;
-        }
-        return finalizeNonResponseResult(result, method, isPage, request, event, options, next);
-      } catch (err) {
-        return handleThrownRouteError(err, options, request, event);
-      }
-    };
-
-    const dispatchNativeJson = (
-      eventOrRequest: MiddlewareInput,
-      request: Request,
-      rawParams: Record<string, string | undefined>,
-      searchStr: string,
-      next: MiddlewareNext,
-    ): Promise<Response> => {
-      const jsonPromise = useDirectRequestJson
-        ? request.json()
-        : readJsonFn
-          ? readJsonFn(request)
-          : request.json();
-      return jsonPromise.then(
-        (rawBody) => handleParsedJson(rawBody, eventOrRequest, request, rawParams, searchStr, next),
-        () => failInvalidJson(eventOrRequest, request, rawParams, searchStr, next),
-      );
-    };
-
-    return function dispatchBodyOnlyJson(eventOrRequest, request, rawParams, searchStr, next) {
-      const ctHeader = request.headers.get("content-type");
-      if (
-        ctHeader !== null &&
-        ctHeader.length > 0 &&
-        ctHeader !== "application/json" &&
-        !ctHeader.startsWith("application/json;")
-      ) {
-        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
-      }
-
-      const clHeader = request.headers.get("content-length");
-      if (clHeader !== null && clHeader.length > 0) {
-        const cl = Number(clHeader);
-        if (cl > maxBodySize) {
-          return failVal(
-            "body",
-            [{ message: tooLargeMessage }],
-            rawParams,
-            searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
-            eventOrRequest,
-            request,
             next,
           );
+        } catch (err) {
+          exitNoResponseValidation();
+          return await handleThrownRouteError(err, options, request, event);
         }
-        if (!Number.isNaN(cl) && cl > 0 && request.headers.get("transfer-encoding") === null) {
-          return dispatchNativeJson(eventOrRequest, request, rawParams, searchStr, next);
-        }
-        if (cl === 0 && request.headers.get("transfer-encoding") === null) {
-          return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
-        }
-      }
-
-      if (request.body == null) {
-        return dispatchValidated(eventOrRequest, request, rawParams, searchStr, next);
-      }
-      if (!Number.isFinite(maxBodySize)) {
-        return dispatchNativeJson(eventOrRequest, request, rawParams, searchStr, next);
-      }
-
-      return readBoundedJsonDirect(request, maxBodySize).then((rawBody) => {
-        if (rawBody === BODY_PARSE_TOO_LARGE) {
-          return failVal(
-            "body",
-            [{ message: tooLargeMessage }],
-            rawParams,
-            searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
-            eventOrRequest,
-            request,
-            next,
-          );
-        }
-        if (rawBody === BODY_PARSE_INVALID_JSON) {
-          return failInvalidJson(eventOrRequest, request, rawParams, searchStr, next);
-        }
-        if (rawBody === BODY_PARSE_STREAM_ERROR) {
-          return failVal(
-            "body",
-            [{ message: "Failed to read request body stream" }],
-            rawParams,
-            searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD,
-            eventOrRequest,
-            request,
-            next,
-          );
-        }
-        return handleParsedJson(rawBody, eventOrRequest, request, rawParams, searchStr, next);
-      });
+      },
     };
   }
 
-  return dispatchValidated;
+  return {
+    needsSearch: routeSearchVal !== undefined || hSearchVal !== undefined,
+    dispatcher: dispatchValidated,
+  };
 }
 
 function compileValidationOnlyPageDispatcher(
@@ -2046,7 +2128,8 @@ function compileValidationOnlyPageDispatcher(
     ): Promise<Response> => {
       const getRawSearch = () => {
         if (curRawSearch === undefined) {
-          curRawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
+          const s = resolveSearchStr(searchStr, request);
+          curRawSearch = s ? adapter.parseQuery(s) : EMPTY_RECORD;
         }
         return curRawSearch;
       };
@@ -2145,31 +2228,41 @@ function compileValidationOnlyPageDispatcher(
     let curHeaders: unknown = UNSET_EVENT_FIELD;
     let curCookies: unknown = UNSET_EVENT_FIELD;
 
+    const getOrParsePageSearch = () => {
+      if (rawSearch === undefined) {
+        const s = resolveSearchStr(searchStr, request);
+        rawSearch = s ? adapter.parseQuery(s) : EMPTY_RECORD;
+      }
+      return rawSearch;
+    };
+
     if (paramsVal !== undefined) {
       const pOutcome = paramsVal(rawParams);
       if (isThenable(pOutcome)) {
         return runAsync("params", pOutcome, curParams, curSearch, rawSearch, curHeaders, curCookies);
       }
       if (!pOutcome.success) {
-        rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
-        return failPageVal("params", pOutcome.issues ?? [], rawSearch);
+        return failPageVal("params", pOutcome.issues ?? [], getOrParsePageSearch());
       }
       curParams = pOutcome.data as Record<string, string | undefined>;
     }
 
     if (searchVal !== undefined) {
-      rawSearch = searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD;
-      const sOutcome = searchVal(rawSearch);
+      const parsedSearch = getOrParsePageSearch();
+      const sOutcome = searchVal(parsedSearch);
       if (isThenable(sOutcome)) {
         return runAsync("search", sOutcome, curParams, curSearch, rawSearch, curHeaders, curCookies);
       }
       if (!sOutcome.success) {
-        return failPageVal("search", sOutcome.issues ?? [], rawSearch);
+        return failPageVal("search", sOutcome.issues ?? [], parsedSearch);
       }
       curSearch = sOutcome.data;
-    } else if (searchStr) {
-      rawSearch = adapter.parseQuery(searchStr);
-      curSearch = rawSearch;
+    } else {
+      const resolvedSearchStr = resolveSearchStr(searchStr, request);
+      if (resolvedSearchStr) {
+        rawSearch = adapter.parseQuery(resolvedSearchStr);
+        curSearch = rawSearch;
+      }
     }
 
     if (headersVal !== undefined) {
@@ -2188,8 +2281,7 @@ function compileValidationOnlyPageDispatcher(
         );
       }
       if (!hOutcome.success) {
-        rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-        return failPageVal("headers", hOutcome.issues ?? [], rawSearch, { rawHeaders });
+        return failPageVal("headers", hOutcome.issues ?? [], getOrParsePageSearch(), { rawHeaders });
       }
       curHeaders = hOutcome.data;
     }
@@ -2211,8 +2303,7 @@ function compileValidationOnlyPageDispatcher(
         );
       }
       if (!cOutcome.success) {
-        rawSearch = rawSearch ?? (searchStr ? adapter.parseQuery(searchStr) : EMPTY_RECORD);
-        return failPageVal("cookies", cOutcome.issues ?? [], rawSearch, { rawCookies });
+        return failPageVal("cookies", cOutcome.issues ?? [], getOrParsePageSearch(), { rawCookies });
       }
       curCookies = cOutcome.data;
     }
@@ -2268,7 +2359,7 @@ function compileHandlerRefDispatcher(
   replaceSelf: (resolved: CompiledRouteDispatcher) => void,
   requireCache: WeakMap<MiddlewareHandlerRef, Record<string, unknown>>,
   importCache: WeakMap<MiddlewareHandlerRef, Promise<Record<string, unknown>>>,
-): CompiledRouteDispatcher {
+): CompiledDispatcherResult {
   if ("require" in rawRef) {
     let cachedMod: Record<string, unknown> | null = requireCache.get(rawRef) ?? null;
     try {
@@ -2277,7 +2368,7 @@ function compileHandlerRefDispatcher(
       requireCache.set(rawRef, mod);
       const handlerFn = method === "HEAD" ? mod.HEAD || mod.GET : mod[method];
       if (typeof handlerFn !== "function") {
-        return passthroughDispatcher;
+        return { dispatcher: passthroughDispatcher, needsSearch: false };
       }
       const config = resolveRouteConfig(meta);
       if (config !== undefined || !meta.route.$$route) {
@@ -2300,70 +2391,76 @@ function compileHandlerRefDispatcher(
     }
 
     let compiled: CompiledRouteDispatcher | null = null;
-    return function lazyRequireDispatcher(eventOrRequest, request, params, searchStr, next) {
-      if (compiled === null) {
-        const mod = cachedMod ?? requireCache.get(rawRef) ?? (rawRef.require() as Record<string, unknown>);
-        cachedMod = mod;
-        requireCache.set(rawRef, mod);
-        const handlerFn = method === "HEAD" ? mod.HEAD || mod.GET : mod[method];
-        if (typeof handlerFn !== "function") {
-          compiled = passthroughDispatcher;
-        } else {
-          resolveRouteConfig(meta);
-          const handlerMeta = getAPIHandlerMeta(handlerFn);
-          compiled = compileSpecializedDispatcher(
-            method,
-            meta,
-            handlerFn as (event?: APIEvent) => unknown,
-            handlerMeta,
-            isPage,
-            options,
-            adapter,
-            getEvent,
-            isFetchMode,
-          );
+    return {
+      needsSearch: true,
+      dispatcher: function lazyRequireDispatcher(eventOrRequest, request, params, searchStr, next) {
+        if (compiled === null) {
+          const mod = cachedMod ?? requireCache.get(rawRef) ?? (rawRef.require() as Record<string, unknown>);
+          cachedMod = mod;
+          requireCache.set(rawRef, mod);
+          const handlerFn = method === "HEAD" ? mod.HEAD || mod.GET : mod[method];
+          if (typeof handlerFn !== "function") {
+            compiled = passthroughDispatcher;
+          } else {
+            resolveRouteConfig(meta);
+            const handlerMeta = getAPIHandlerMeta(handlerFn);
+            compiled = compileSpecializedDispatcher(
+              method,
+              meta,
+              handlerFn as (event?: APIEvent) => unknown,
+              handlerMeta,
+              isPage,
+              options,
+              adapter,
+              getEvent,
+              isFetchMode,
+            ).dispatcher;
+          }
+          replaceSelf(compiled);
         }
-        replaceSelf(compiled);
-      }
-      return compiled(eventOrRequest, request, params, searchStr, next);
+        return compiled(eventOrRequest, request, params, searchStr, next);
+      },
     };
   }
 
   let importPromise: Promise<CompiledRouteDispatcher> | null = null;
-  return function lazyImportDispatcher(eventOrRequest, request, params, searchStr, next) {
-    if (importPromise === null) {
-      let modPromise = importCache.get(rawRef);
-      if (modPromise === undefined) {
-        modPromise = rawRef.import().then((m) => m as Record<string, unknown>);
-        importCache.set(rawRef, modPromise);
-      }
-      importPromise = modPromise.then((mod) => {
-        const handlerFn = method === "HEAD" ? mod.HEAD || mod.GET : mod[method];
-        let compiled: CompiledRouteDispatcher;
-        if (typeof handlerFn !== "function") {
-          compiled = passthroughDispatcher;
-        } else {
-          resolveRouteConfig(meta);
-          const handlerMeta = getAPIHandlerMeta(handlerFn);
-          compiled = compileSpecializedDispatcher(
-            method,
-            meta,
-            handlerFn as (event?: APIEvent) => unknown,
-            handlerMeta,
-            isPage,
-            options,
-            adapter,
-            getEvent,
-            isFetchMode,
-          );
+  return {
+    needsSearch: true,
+    dispatcher: function lazyImportDispatcher(eventOrRequest, request, params, searchStr, next) {
+      if (importPromise === null) {
+        let modPromise = importCache.get(rawRef);
+        if (modPromise === undefined) {
+          modPromise = rawRef.import().then((m) => m as Record<string, unknown>);
+          importCache.set(rawRef, modPromise);
         }
-        replaceSelf(compiled);
-        return compiled;
-      });
-    }
-    return importPromise.then((compiled) =>
-      compiled(eventOrRequest, request, params, searchStr, next),
-    );
+        importPromise = modPromise.then((mod) => {
+          const handlerFn = method === "HEAD" ? mod.HEAD || mod.GET : mod[method];
+          let compiled: CompiledRouteDispatcher;
+          if (typeof handlerFn !== "function") {
+            compiled = passthroughDispatcher;
+          } else {
+            resolveRouteConfig(meta);
+            const handlerMeta = getAPIHandlerMeta(handlerFn);
+            compiled = compileSpecializedDispatcher(
+              method,
+              meta,
+              handlerFn as (event?: APIEvent) => unknown,
+              handlerMeta,
+              isPage,
+              options,
+              adapter,
+              getEvent,
+              isFetchMode,
+            ).dispatcher;
+          }
+          replaceSelf(compiled);
+          return compiled;
+        });
+      }
+      return importPromise.then((compiled) =>
+        compiled(eventOrRequest, request, params, searchStr, next),
+      );
+    },
   };
 }
 
@@ -2426,13 +2523,13 @@ export function buildCompiledRouter(
     isValidationOnlyPage: boolean,
     createDispatcher: (
       replaceSelf: (resolved: CompiledRouteDispatcher) => void,
-    ) => CompiledRouteDispatcher,
+    ) => CompiledDispatcherResult,
   ): void => {
     const isWildcard = normalizedPath.includes("*");
     const isStatic = !isWildcard && !normalizedPath.includes(":");
     if (isStatic) {
       const tbl = getStaticTable(method);
-      const dispatcher = createDispatcher((resolved) => {
+      const { dispatcher, needsSearch } = createDispatcher((resolved) => {
         tbl[normalizedPath] = resolved;
       });
       tbl[normalizedPath] = dispatcher;
@@ -2444,12 +2541,13 @@ export function buildCompiledRouter(
         isWildcard: false,
         isPage,
         isValidationOnlyPage,
+        needsSearch,
         dispatcher,
       });
     } else {
       const root = getDynamicRoot(method);
       let nodeRef: DynamicRouteNode | null = null;
-      const dispatcher = createDispatcher((resolved) => {
+      const { dispatcher, needsSearch } = createDispatcher((resolved) => {
         if (nodeRef !== null) {
           nodeRef.dispatcher = resolved;
         }
@@ -2463,6 +2561,7 @@ export function buildCompiledRouter(
         isWildcard,
         isPage,
         isValidationOnlyPage,
+        needsSearch,
         dispatcher,
       });
     }
@@ -2586,12 +2685,24 @@ export function buildCompiledRouter(
             getEvent,
             isFetchMode,
           );
-          registerRoute("GET", route.path, normalizedPath, true, true, () => pageDispatcher);
-          registerRoute("HEAD", route.path, normalizedPath, true, true, () => pageDispatcher);
+          registerRoute("GET", route.path, normalizedPath, true, true, () => ({
+            dispatcher: pageDispatcher,
+            needsSearch: true,
+          }));
+          registerRoute("HEAD", route.path, normalizedPath, true, true, () => ({
+            dispatcher: pageDispatcher,
+            needsSearch: true,
+          }));
         } else if (!configuredPageRadixPaths.has(rawRadix) && !rawRadix.includes("*")) {
           seenApiRadixPaths.add(rawRadix);
-          registerRoute("GET", route.path, normalizedPath, true, true, () => passthroughDispatcher);
-          registerRoute("HEAD", route.path, normalizedPath, true, true, () => passthroughDispatcher);
+          registerRoute("GET", route.path, normalizedPath, true, true, () => ({
+            dispatcher: passthroughDispatcher,
+            needsSearch: false,
+          }));
+          registerRoute("HEAD", route.path, normalizedPath, true, true, () => ({
+            dispatcher: passthroughDispatcher,
+            needsSearch: false,
+          }));
         }
       }
     }

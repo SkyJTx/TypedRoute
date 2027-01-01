@@ -6,6 +6,7 @@
 
 import { EMPTY_RECORD, isForbiddenKey, parseFastQueryString } from "~/schema/coercion";
 import { parseRequestHeaders } from "~/middleware/request-parsers";
+import { LAZY_SEARCH_STR } from "~/middleware/request-event";
 import { buildCompiledRouter } from "~/middleware/compiled-router";
 import {
   createFetchHandlerFromRouter,
@@ -170,39 +171,67 @@ export function toBunServeOptions(
         bunRoutes[entry.normalizedPath] = methodMap;
       }
       const dispatcher = entry.dispatcher;
-      methodMap[entry.method] = onNotFound
-        ? function nativeBunRouteWithNotFound(req: BunRouteRequest): Response | Promise<Response> {
-            const url = req.url;
-            const qIdx = url.indexOf("?");
-            let searchStr = "";
-            if (qIdx !== -1) {
-              const hIdx = url.indexOf("#", qIdx + 1);
-              searchStr = hIdx === -1 ? url.slice(qIdx + 1) : url.slice(qIdx + 1, hIdx);
+      if (!entry.needsSearch) {
+        methodMap[entry.method] = onNotFound
+          ? function nativeBunRouteLazySearchWithNotFound(
+              req: BunRouteRequest,
+            ): Response | Promise<Response> {
+              return dispatcher(
+                req,
+                req,
+                (req.params ?? EMPTY_RECORD) as Record<string, string | undefined>,
+                LAZY_SEARCH_STR,
+                () => onNotFound(req),
+              );
             }
-            return dispatcher(
-              req,
-              req,
-              (req.params ?? EMPTY_RECORD) as Record<string, string | undefined>,
-              searchStr,
-              () => onNotFound(req),
-            );
-          }
-        : function nativeBunRoute(req: BunRouteRequest): Response | Promise<Response> {
-            const url = req.url;
-            const qIdx = url.indexOf("?");
-            let searchStr = "";
-            if (qIdx !== -1) {
-              const hIdx = url.indexOf("#", qIdx + 1);
-              searchStr = hIdx === -1 ? url.slice(qIdx + 1) : url.slice(qIdx + 1, hIdx);
+          : function nativeBunRouteLazySearch(
+              req: BunRouteRequest,
+            ): Response | Promise<Response> {
+              return dispatcher(
+                req,
+                req,
+                (req.params ?? EMPTY_RECORD) as Record<string, string | undefined>,
+                LAZY_SEARCH_STR,
+                defaultBunNotFound,
+              );
+            };
+      } else {
+        methodMap[entry.method] = onNotFound
+          ? function nativeBunRouteWithNotFound(
+              req: BunRouteRequest,
+            ): Response | Promise<Response> {
+              const url = req.url;
+              const qIdx = url.indexOf("?");
+              let searchStr = "";
+              if (qIdx !== -1) {
+                const hIdx = url.indexOf("#", qIdx + 1);
+                searchStr = hIdx === -1 ? url.slice(qIdx + 1) : url.slice(qIdx + 1, hIdx);
+              }
+              return dispatcher(
+                req,
+                req,
+                (req.params ?? EMPTY_RECORD) as Record<string, string | undefined>,
+                searchStr,
+                () => onNotFound(req),
+              );
             }
-            return dispatcher(
-              req,
-              req,
-              (req.params ?? EMPTY_RECORD) as Record<string, string | undefined>,
-              searchStr,
-              defaultBunNotFound,
-            );
-          };
+          : function nativeBunRoute(req: BunRouteRequest): Response | Promise<Response> {
+              const url = req.url;
+              const qIdx = url.indexOf("?");
+              let searchStr = "";
+              if (qIdx !== -1) {
+                const hIdx = url.indexOf("#", qIdx + 1);
+                searchStr = hIdx === -1 ? url.slice(qIdx + 1) : url.slice(qIdx + 1, hIdx);
+              }
+              return dispatcher(
+                req,
+                req,
+                (req.params ?? EMPTY_RECORD) as Record<string, string | undefined>,
+                searchStr,
+                defaultBunNotFound,
+              );
+            };
+      }
     }
   }
 

@@ -10,7 +10,20 @@ import { EMPTY_RECORD } from "~/schema/coercion";
 import type { RouteValidationError } from "~/types/route-definition";
 import { parseRequestCookies, parseRequestHeaders } from "./request-parsers";
 
-export const UNSET_EVENT_FIELD: unique symbol = Symbol("typed-routes.unsetEventField");
+export const UNSET_EVENT_FIELD: unique symbol = /* @__PURE__ */ Symbol("typed-routes.unsetEventField");
+export const LAZY_SEARCH_STR: unique symbol = /* @__PURE__ */ Symbol("typed-routes.lazySearchStr");
+
+/**
+ * Extracts the raw query string (without leading `?` or trailing `#hash`) from a full URL string.
+ */
+export function extractSearchStrFromUrl(url: string): string {
+  const qIdx = url.indexOf("?");
+  if (qIdx === -1) {
+    return "";
+  }
+  const hIdx = url.indexOf("#", qIdx + 1);
+  return hIdx === -1 ? url.slice(qIdx + 1) : url.slice(qIdx + 1, hIdx);
+}
 
 /**
  * Monomorphic request event with fixed constructor slots and lazy memoized prototype getters
@@ -23,7 +36,7 @@ export class APIRequestEvent {
   public context: Record<string, unknown>;
   public validationError: RouteValidationError | undefined;
   public _search: unknown;
-  public _searchStr: string;
+  public _searchStr: string | typeof LAZY_SEARCH_STR;
   public _headers: unknown;
   public _cookies: unknown;
   public _adapter: RuntimeAdapter;
@@ -32,7 +45,7 @@ export class APIRequestEvent {
     request: Request,
     params: Record<string, string | undefined>,
     search: unknown,
-    searchStr: string,
+    searchStr: string | typeof LAZY_SEARCH_STR,
     headers: unknown,
     cookies: unknown,
     adapter: RuntimeAdapter,
@@ -51,7 +64,12 @@ export class APIRequestEvent {
 
   public get search(): unknown {
     if (this._search === UNSET_EVENT_FIELD) {
-      this._search = this._searchStr ? this._adapter.parseQuery(this._searchStr) : EMPTY_RECORD;
+      let searchStr = this._searchStr;
+      if (searchStr === LAZY_SEARCH_STR) {
+        searchStr = extractSearchStrFromUrl(this.request.url);
+        this._searchStr = searchStr;
+      }
+      this._search = searchStr ? this._adapter.parseQuery(searchStr) : EMPTY_RECORD;
     }
     return this._search;
   }

@@ -11,8 +11,10 @@ import {
   createMiddleware,
   createNodeHandler,
   defineRoute,
+  getTypedResponseBody,
   json,
   toBunServeOptions,
+  TYPED_RESPONSE_BODY,
   type BunRouteRequest,
   type MiddlewareRouteEntry,
   type NodeIncomingMessageLike,
@@ -317,5 +319,161 @@ describe("Phase 4: Native Runtime Server Adapters & Lazy OpenAPI", () => {
     expect(streamRes.status).toBe(413);
     expect(streamRes.body).toBe("Payload Too Large");
     expect(streamRes.destroyed).toBe(true);
+  });
+
+  it("lazily resolves event.search on raw GET and validated POST body-only routes in toBunServeOptions and reports rawSearch on validation failure", async () => {
+    const rawRoute = defineRoute({});
+    const postRoute = defineRoute({});
+    let capturedRawSearch: Record<string, unknown> | undefined;
+    const opts = toBunServeOptions(
+      [
+        {
+          path: "/raw-search",
+          $$route: { require: () => ({ route: rawRoute }) },
+          $GET: {
+            require: () => ({
+              GET: rawRoute.handler((ev) =>
+                json({ q: (ev.search as Record<string, unknown>).q ?? null }),
+              ),
+            }),
+          },
+        },
+        {
+          path: "/post-lazy",
+          $$route: { require: () => ({ route: postRoute }) },
+          $POST: {
+            require: () => ({
+              POST: postRoute.handler(
+                { body: v.object({ name: v.string() }) },
+                (ev) =>
+                  json({
+                    name: ev.body.name,
+                    tag: (ev.search as Record<string, unknown>).tag ?? null,
+                  }),
+              ),
+            }),
+          },
+        },
+      ],
+      {
+        onValidationError({ rawSearch }) {
+          capturedRawSearch = rawSearch;
+        },
+      },
+    );
+
+    const rawRes = await opts.routes["/raw-search"].GET(
+      new Request("http://localhost/raw-search?q=hello#frag"),
+    );
+    expect(await rawRes.json()).toEqual({ q: "hello" });
+
+    const validPayload = JSON.stringify({ name: "Ada" });
+    const postOk = await opts.routes["/post-lazy"].POST(
+      new Request("http://localhost/post-lazy?tag=v1#section", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(validPayload.length),
+        },
+        body: validPayload,
+      }),
+    );
+    expect(postOk.status).toBe(200);
+    expect(await postOk.json()).toEqual({ name: "Ada", tag: "v1" });
+
+    const badPayload = JSON.stringify({ name: 123 });
+    const postFail = await opts.routes["/post-lazy"].POST(
+      new Request("http://localhost/post-lazy?debug=1", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(badPayload.length),
+        },
+        body: badPayload,
+      }),
+    );
+    expect(postFail.status).toBe(400);
+    expect(capturedRawSearch).toEqual({ debug: "1" });
+  });
+
+  it("skips TYPED_RESPONSE_BODY expando only on routes without response validators and unwinds cleanly on throw", async () => {
+    const directRes = json({ ok: true });
+    expect(TYPED_RESPONSE_BODY in directRes).toBe(true);
+    expect(getTypedResponseBody(directRes)).toEqual({ hasBody: true, body: { ok: true } });
+
+    const rawRoute = defineRoute({});
+    const valRoute = defineRoute({});
+    const opts = toBunServeOptions([
+      {
+        path: "/no-resp-schema",
+        $$route: { require: () => ({ route: rawRoute }) },
+        $GET: {
+          require: () => ({ GET: rawRoute.handler(() => json({ ok: true })) }),
+        },
+      },
+      {
+        path: "/throws",
+        $$route: { require: () => ({ route: rawRoute }) },
+        $GET: {
+          require: () => ({
+            GET: rawRoute.handler(() => {
+              throw new Error("boom");
+            }),
+          }),
+        },
+      },
+      {
+        path: "/with-resp-schema",
+        $$route: { require: () => ({ route: valRoute }) },
+        $GET: {
+          require: () => ({
+            GET: valRoute.handler(
+              { responses: { 200: v.object({ ok: v.boolean() }) } },
+              () => json({ ok: "bad" as unknown as boolean }),
+            ),
+          }),
+        },
+      },
+      {
+        path: "/with-resp-schema-ok",
+        $$route: { require: () => ({ route: valRoute }) },
+        $GET: {
+          require: () => ({
+            GET: valRoute.handler(
+              { responses: { 200: v.object({ ok: v.boolean() }) } },
+              () => json({ ok: true }),
+            ),
+          }),
+        },
+      },
+    ]);
+
+    const cleanRes = await opts.routes["/no-resp-schema"].GET(
+      new Request("http://localhost/no-resp-schema"),
+    );
+    expect(TYPED_RESPONSE_BODY in cleanRes).toBe(false);
+    expect(await cleanRes.json()).toEqual({ ok: true });
+
+    expect(() => opts.routes["/throws"].GET(new Request("http://localhost/throws"))).toThrow(
+      "boom",
+    );
+    const afterThrowDirect = json({ recovered: true });
+    expect(TYPED_RESPONSE_BODY in afterThrowDirect).toBe(true);
+    expect(getTypedResponseBody(afterThrowDirect)).toEqual({
+      hasBody: true,
+      body: { recovered: true },
+    });
+
+    const invalidResp = await opts.routes["/with-resp-schema"].GET(
+      new Request("http://localhost/with-resp-schema"),
+    );
+    expect(invalidResp.status).toBe(500);
+
+    const validResp = await opts.routes["/with-resp-schema-ok"].GET(
+      new Request("http://localhost/with-resp-schema-ok"),
+    );
+    expect(validResp.status).toBe(200);
+    expect(TYPED_RESPONSE_BODY in validResp).toBe(true);
+    expect(getTypedResponseBody(validResp)).toEqual({ hasBody: true, body: { ok: true } });
   });
 });

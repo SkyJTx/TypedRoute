@@ -17,9 +17,19 @@ import { assertSafeUrlProtocol, normalizeRelativeUrlSlashes } from "./url-safety
  * Enables O(1) response validation in `createMiddleware` without stream cloning and
  * allows OpenAPI error probing to inspect `TypedResponse` contracts at runtime.
  */
-export const TYPED_RESPONSE_META: unique symbol = Symbol.for("typed-routes.responseMeta");
-export const TYPED_RESPONSE_BODY: unique symbol = Symbol.for("typed-routes.responseBody");
-const HAS_NO_BODY: unique symbol = Symbol.for("typed-routes.noBody");
+export const TYPED_RESPONSE_META: unique symbol = /* @__PURE__ */ Symbol.for("typed-routes.responseMeta");
+export const TYPED_RESPONSE_BODY: unique symbol = /* @__PURE__ */ Symbol.for("typed-routes.responseBody");
+const HAS_NO_BODY: unique symbol = /* @__PURE__ */ Symbol.for("typed-routes.noBody");
+
+let skipTypedResponseBodyDepth = 0;
+
+export function enterNoResponseValidation(): void {
+  skipTypedResponseBodyDepth++;
+}
+
+export function exitNoResponseValidation(): void {
+  skipTypedResponseBodyDepth--;
+}
 
 /**
  * Runtime metadata attached to `TypedResponse` instances created by response helpers.
@@ -191,32 +201,32 @@ export class HttpError<TDetails = unknown> extends Error {
   }
 }
 
-export const STATIC_JSON_HEADERS = Object.freeze({
+export const STATIC_JSON_HEADERS = /* @__PURE__ */ Object.freeze({
   "content-type": "application/json; charset=utf-8",
 });
 
-export const STATIC_PROBLEM_HEADERS = Object.freeze({
+export const STATIC_PROBLEM_HEADERS = /* @__PURE__ */ Object.freeze({
   "content-type": "application/problem+json; charset=utf-8",
 });
 
-export const STATIC_JSON_200_INIT: Readonly<ResponseInit> = Object.freeze({
+export const STATIC_JSON_200_INIT: Readonly<ResponseInit> = /* @__PURE__ */ Object.freeze({
   status: 200,
   headers: STATIC_JSON_HEADERS,
 });
 
-const STATUS_INIT_CACHE: Record<number, Readonly<ResponseInit>> = Object.freeze({
-  200: Object.freeze({ status: 200 }),
-  201: Object.freeze({ status: 201 }),
-  202: Object.freeze({ status: 202 }),
-  400: Object.freeze({ status: 400 }),
-  401: Object.freeze({ status: 401 }),
-  403: Object.freeze({ status: 403 }),
-  404: Object.freeze({ status: 404 }),
-  409: Object.freeze({ status: 409 }),
-  422: Object.freeze({ status: 422 }),
-  500: Object.freeze({ status: 500 }),
-  502: Object.freeze({ status: 502 }),
-  503: Object.freeze({ status: 503 }),
+const STATUS_INIT_CACHE: Record<number, Readonly<ResponseInit>> = /* @__PURE__ */ Object.freeze({
+  200: /* @__PURE__ */ Object.freeze({ status: 200 }),
+  201: /* @__PURE__ */ Object.freeze({ status: 201 }),
+  202: /* @__PURE__ */ Object.freeze({ status: 202 }),
+  400: /* @__PURE__ */ Object.freeze({ status: 400 }),
+  401: /* @__PURE__ */ Object.freeze({ status: 401 }),
+  403: /* @__PURE__ */ Object.freeze({ status: 403 }),
+  404: /* @__PURE__ */ Object.freeze({ status: 404 }),
+  409: /* @__PURE__ */ Object.freeze({ status: 409 }),
+  422: /* @__PURE__ */ Object.freeze({ status: 422 }),
+  500: /* @__PURE__ */ Object.freeze({ status: 500 }),
+  502: /* @__PURE__ */ Object.freeze({ status: 502 }),
+  503: /* @__PURE__ */ Object.freeze({ status: 503 }),
 });
 
 /**
@@ -241,8 +251,10 @@ export function json<TData, TStatus extends number = 200>(
         ? new Response(undefined, STATIC_JSON_200_INIT)
         : Response.json(data)
     ) as TypedResponse<TData, TStatus>;
-    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
-      data === undefined ? HAS_NO_BODY : data;
+    if (skipTypedResponseBodyDepth === 0) {
+      (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
+        data === undefined ? HAS_NO_BODY : data;
+    }
     return response;
   }
   if (typeof init === "number") {
@@ -251,8 +263,10 @@ export function json<TData, TStatus extends number = 200>(
         ? new Response(undefined, { status: init, headers: STATIC_JSON_HEADERS })
         : Response.json(data, STATUS_INIT_CACHE[init] ?? { status: init })
     ) as TypedResponse<TData, TStatus>;
-    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
-      data === undefined ? HAS_NO_BODY : data;
+    if (skipTypedResponseBodyDepth === 0) {
+      (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
+        data === undefined ? HAS_NO_BODY : data;
+    }
     return response;
   }
   const serialized = JSON.stringify(data);
@@ -267,8 +281,10 @@ export function json<TData, TStatus extends number = 200>(
     headers,
   }) as TypedResponse<TData, TStatus>;
   if (init.schema === undefined) {
-    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
-      data === undefined ? HAS_NO_BODY : data;
+    if (skipTypedResponseBodyDepth === 0) {
+      (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] =
+        data === undefined ? HAS_NO_BODY : data;
+    }
     return response;
   }
   return attachTypedResponseMeta(response, {
@@ -279,7 +295,7 @@ export function json<TData, TStatus extends number = 200>(
   });
 }
 
-const RESERVED_PROBLEM_OPTION_KEYS = new Set([
+const RESERVED_PROBLEM_OPTION_KEYS = /* @__PURE__ */ new Set([
   "type",
   "title",
   "instance",
@@ -374,7 +390,9 @@ export function text<TText extends string = string, TStatus extends number = 200
       status: init,
       headers: { "content-type": "text/plain; charset=utf-8" },
     }) as TypedResponse<TText, TStatus>;
-    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] = data;
+    if (skipTypedResponseBodyDepth === 0) {
+      (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] = data;
+    }
     return response;
   }
   const status = (init?.status ?? 200) as TStatus;
@@ -387,7 +405,9 @@ export function text<TText extends string = string, TStatus extends number = 200
     status,
     headers,
   }) as TypedResponse<TText, TStatus>;
-  (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] = data;
+  if (skipTypedResponseBodyDepth === 0) {
+    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] = data;
+  }
   return response;
 }
 
@@ -399,7 +419,9 @@ export function noContent(init?: ResponseInit): TypedResponse<null, 204> {
     ...init,
     status: 204,
   }) as TypedResponse<null, 204>;
-  (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] = null;
+  if (skipTypedResponseBodyDepth === 0) {
+    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] = null;
+  }
   return response;
 }
 
@@ -417,6 +439,8 @@ export function redirect<TStatus extends 301 | 302 | 303 | 307 | 308 = 302>(
     status: code,
     headers: { location: safeUrl },
   }) as TypedResponse<null, TStatus>;
-  (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] = null;
+  if (skipTypedResponseBodyDepth === 0) {
+    (response as unknown as Record<symbol, unknown>)[TYPED_RESPONSE_BODY] = null;
+  }
   return response;
 }

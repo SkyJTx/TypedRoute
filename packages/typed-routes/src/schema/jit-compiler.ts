@@ -10,7 +10,7 @@ import { isForbiddenKey, safeDecodeComponent } from "./coercion";
  * Sentinel returned by optimistic JIT validators and query parsers when input fails
  * validation or requires exact slow-path fallback to the original schema library.
  */
-export const FAST_VALIDATION_FAIL: unique symbol = Symbol("typed-routes.fastValidationFail");
+export const FAST_VALIDATION_FAIL: unique symbol = /* @__PURE__ */ Symbol("typed-routes.fastValidationFail");
 
 type FastValidatorFn = (input: unknown) => unknown;
 type FastQueryParserFn = (searchStr: string) => unknown;

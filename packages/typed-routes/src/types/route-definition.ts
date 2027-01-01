@@ -368,11 +368,7 @@ export interface DefinedRouteConfig<
  * Error object produced on route or API payload validation failure.
  * Avoids eagerly capturing a native stack trace and defers message/issue formatting until read.
  */
-export class RouteValidationError implements Error {
-  static {
-    Object.setPrototypeOf(this.prototype, Error.prototype);
-  }
-
+class RouteValidationErrorImpl implements Error {
   public readonly name: string;
   public readonly target: RouteValidationTarget;
   private _issues: ReadonlyArray<ValidationIssue> | undefined;
@@ -464,3 +460,9 @@ export class RouteValidationError implements Error {
     return msg ? `${this.name}: ${msg}` : this.name;
   }
 }
+
+export const RouteValidationError: typeof RouteValidationErrorImpl = /* @__PURE__ */ (() => {
+  Object.setPrototypeOf(RouteValidationErrorImpl.prototype, Error.prototype);
+  return RouteValidationErrorImpl;
+})();
+export type RouteValidationError = RouteValidationErrorImpl;

@@ -25,7 +25,7 @@ import { inferJsonSchemaFromValue, schemaToJsonSchema } from "./json-schema";
 /**
  * Standard RFC 9457 Problem Details JSON Schema for OpenAPI 3.1 `components.schemas.ProblemDetails`.
  */
-export const DEFAULT_PROBLEM_DETAILS_SCHEMA: JsonSchemaObject = Object.freeze({
+export const DEFAULT_PROBLEM_DETAILS_SCHEMA: JsonSchemaObject = /* @__PURE__ */ Object.freeze({
   type: "object",
   title: "ProblemDetails",
   description: "RFC 9457 Problem Details for HTTP APIs",
@@ -44,7 +44,7 @@ export const DEFAULT_PROBLEM_DETAILS_SCHEMA: JsonSchemaObject = Object.freeze({
 /**
  * Standard RFC 9457 Validation Problem Details JSON Schema for OpenAPI 3.1 `components.schemas.ValidationProblemDetails`.
  */
-export const DEFAULT_VALIDATION_PROBLEM_DETAILS_SCHEMA: JsonSchemaObject = Object.freeze({
+export const DEFAULT_VALIDATION_PROBLEM_DETAILS_SCHEMA: JsonSchemaObject = /* @__PURE__ */ Object.freeze({
   type: "object",
   title: "ValidationProblemDetails",
   description: "RFC 9457 Problem Details for request or response validation failures",

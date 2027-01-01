@@ -79,7 +79,7 @@ export interface ProblemOptions {
   [key: string]: unknown;
 }
 
-const HTTP_STATUS_TITLES: Readonly<Record<number, string>> = Object.freeze({
+const HTTP_STATUS_TITLES: Readonly<Record<number, string>> = /* @__PURE__ */ Object.freeze({
   400: "Bad Request",
   401: "Unauthorized",
   402: "Payment Required",

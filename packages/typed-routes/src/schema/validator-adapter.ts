@@ -63,9 +63,9 @@ export type CompiledAsyncValidator<T = unknown> = (
   shouldCoerce?: boolean,
 ) => ValidationResult<T> | Promise<ValidationResult<T>>;
 
-const compiledValidatorCache = new WeakMap<object, CompiledValidator<unknown>>();
-const compiledAsyncValidatorCache = new WeakMap<object, CompiledAsyncValidator<unknown>>();
-const fastValidatorCache = new WeakMap<object, CompiledFastValidator | null>();
+const compiledValidatorCache = /* @__PURE__ */ new WeakMap<object, CompiledValidator<unknown>>();
+const compiledAsyncValidatorCache = /* @__PURE__ */ new WeakMap<object, CompiledAsyncValidator<unknown>>();
+const fastValidatorCache = /* @__PURE__ */ new WeakMap<object, CompiledFastValidator | null>();
 
 function getFastValidator(validator: unknown): CompiledFastValidator | undefined {
   if (

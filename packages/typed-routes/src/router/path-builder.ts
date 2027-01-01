@@ -47,8 +47,8 @@ const PARAM_PATTERN_SOURCE =
 
 export const MAX_BUILDER_CACHE_SIZE = 2048;
 
-const builderCache = new Map<string, CompiledPathBuilder>();
-const staticUrlCache = new Map<string, string>();
+const builderCache = /* @__PURE__ */ new Map<string, CompiledPathBuilder>();
+const staticUrlCache = /* @__PURE__ */ new Map<string, string>();
 
 /**
  * Resets the in-memory compiled route builder cache.

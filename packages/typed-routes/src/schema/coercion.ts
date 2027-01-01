@@ -7,7 +7,7 @@
 /**
  * Shared frozen empty record singleton used for zero-allocation read-only fallbacks.
  */
-export const EMPTY_RECORD: Readonly<Record<string, never>> = Object.freeze({});
+export const EMPTY_RECORD: Readonly<Record<string, never>> = /* @__PURE__ */ Object.freeze({});
 
 /**
  * Detects whether a string represents a boolean literal ("true" or "false").

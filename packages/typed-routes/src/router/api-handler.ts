@@ -109,7 +109,7 @@ export class CompiledAPIHandlerMeta {
   }
 }
 
-const apiHandlerMetaMap = new WeakMap<object, CompiledAPIHandlerMeta>();
+const apiHandlerMetaMap = /* @__PURE__ */ new WeakMap<object, CompiledAPIHandlerMeta>();
 
 /**
  * Defines a strongly-typed API middleware function that can short-circuit with a `Response`
