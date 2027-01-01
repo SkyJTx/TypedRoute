@@ -27,7 +27,7 @@ import type {
   SolidRouteConfig,
 } from "~/types/solid-route";
 
-const RouteValidationContext = createContext<
+const RouteValidationContext = /* @__PURE__ */ createContext<
   RouteValidationContextValue<unknown, unknown> | null
 >(null, {
   name: "RouteValidationContext",

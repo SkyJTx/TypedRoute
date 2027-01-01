@@ -36,6 +36,7 @@ import type {
   TypedLinkComponent,
 } from "~/types/solid-route";
 import { isUnsafeUrlProtocol, sanitizeLinkHref } from "~/utils/url-safety";
+import { attachActiveLink, type ActiveLinkOptions } from "./active-links";
 
 interface InternalLinkProps extends Omit<JSX.AnchorHTMLAttributes<HTMLAnchorElement>, "href"> {
   app?: string;
@@ -121,8 +122,12 @@ function resolveLinkRel(
 export function createBoundLink<
   TManifest extends readonly unknown[],
   TApps extends AppManifestMap = Record<string, never>,
->(boundApps?: CrossAppConfigs<TApps>): TypedLinkComponent<TManifest, TApps> {
+>(
+  boundApps?: CrossAppConfigs<TApps>,
+  boundLinkOptions?: ActiveLinkOptions,
+): TypedLinkComponent<TManifest, TApps> {
   const activeBoundApps = boundApps as Record<string, ExternalAppConfig | undefined> | undefined;
+  const useNativeClaim = boundLinkOptions?.links !== undefined;
 
   function BoundLink(rawProps: InternalLinkProps): JSX.Element {
     if (isServer) {
@@ -156,7 +161,12 @@ export function createBoundLink<
     }
 
     const el = getNextElement(getLinkTemplate()) as HTMLAnchorElement;
-    const owner = getOwner();
+    const owner = useNativeClaim ? getOwner() : undefined;
+    const activeHandle = useNativeClaim ? undefined : attachActiveLink(el, boundLinkOptions);
+    const hasTargetOrRel = "target" in rawProps || "rel" in rawProps;
+    let currentHref = "";
+    let currentTarget: InternalLinkProps["target"] = undefined;
+    let currentRel: InternalLinkProps["rel"] = undefined;
 
     if ("class" in rawProps) {
       effect(
@@ -167,10 +177,12 @@ export function createBoundLink<
       );
     }
 
-    if ("target" in rawProps || "rel" in rawProps) {
+    if (hasTargetOrRel) {
       effect(
         () => [rawProps.target, resolveLinkRel(rawProps.target, rawProps.rel)] as const,
         ([targetVal, relVal]) => {
+          currentTarget = targetVal;
+          currentRel = relVal;
           if (targetVal == null || targetVal === false) {
             el.removeAttribute("target");
           } else {
@@ -181,6 +193,9 @@ export function createBoundLink<
           } else {
             setAttribute(el, "rel", relVal);
           }
+          if (activeHandle !== undefined && currentHref.length > 0) {
+            activeHandle.update(currentHref, currentTarget, currentRel);
+          }
         },
       );
     }
@@ -188,8 +203,13 @@ export function createBoundLink<
     effect(
       () => resolveLinkHref(rawProps, activeBoundApps),
       (hrefVal) => {
+        currentHref = hrefVal;
         setAttribute(el, "href", hrefVal);
-        claimElement(el, owner);
+        if (useNativeClaim) {
+          claimElement(el, owner);
+        } else if (activeHandle !== undefined) {
+          activeHandle.update(hrefVal, currentTarget, currentRel);
+        }
       },
     );
 
@@ -212,7 +232,7 @@ export function createBoundLink<
   return BoundLink as unknown as TypedLinkComponent<TManifest, TApps>;
 }
 
-const DEFAULT_LINK = createBoundLink<readonly unknown[]>() as unknown as (
+const DEFAULT_LINK = /* @__PURE__ */ createBoundLink<readonly unknown[]>() as unknown as (
   p: InternalLinkProps,
 ) => JSX.Element;
 

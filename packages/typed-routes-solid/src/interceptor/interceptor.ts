@@ -7,19 +7,21 @@
 import { lazy, createComponent, type Component } from "solid-js";
 import type { JSX } from "@solidjs/web";
 import type { RouteDefinition, RouteSectionProps, Location } from "@solidjs/router";
-import {
-  EMPTY_RECORD,
-  evaluateRouteTarget,
-  normalizeSearchParams,
-  type FileRouteEntry,
-  type FileRouteLazyRef,
-  type FileRouteEagerRef,
+import type {
+  FileRouteEntry,
+  FileRouteLazyRef,
+  FileRouteEagerRef,
+  RouteValidationTuple,
 } from "@skyjt/typed-routes";
 import type { SolidRouteConfig } from "~/types/solid-route";
-import { RouteValidationProvider } from "~/context/route-context";
+import {
+  SOLID_ROUTE_PRELOAD,
+  SOLID_ROUTE_WRAP_COMPONENT,
+  type SolidRouteInterceptHooks,
+} from "~/interceptor/route-hooks";
 
 const EMPTY_SOLID_CONFIG: SolidRouteConfig<unknown, unknown, unknown, unknown, unknown> =
-  Object.freeze({});
+  /* @__PURE__ */ Object.freeze({});
 
 /**
  * Intercepts manifest route definitions to bind schema validation and preloading for @solidjs/router.
@@ -56,46 +58,63 @@ export function interceptFileRoutes<const TManifest extends readonly unknown[]>(
 
   function interceptRouteEntry(entry: FileRouteEntry): RouteDefinition {
     let cachedConfig: SolidRouteConfig<unknown, unknown, unknown, unknown, unknown> | undefined;
+    let resolvedRoute: SolidRouteInterceptHooks | undefined;
+    let isResolved = !entry.$$route;
 
-    function getRouteConfig(): SolidRouteConfig<unknown, unknown, unknown, unknown, unknown> {
-      if (cachedConfig) {
+    function resolveRouteTarget(): SolidRouteConfig<unknown, unknown, unknown, unknown, unknown> {
+      if (isResolved && cachedConfig) {
+        return cachedConfig;
+      }
+      if (!entry.$$route) {
+        isResolved = true;
+        cachedConfig = EMPTY_SOLID_CONFIG;
         return cachedConfig;
       }
       try {
-        const routeExport = entry.$$route?.require()?.route as
-          | { config?: SolidRouteConfig<unknown, unknown, unknown, unknown, unknown> }
+        const routeExport = entry.$$route.require()?.route as
+          | SolidRouteInterceptHooks
           | SolidRouteConfig<unknown, unknown, unknown, unknown, unknown>
           | undefined;
+        isResolved = true;
         if (routeExport && typeof routeExport === "object") {
+          resolvedRoute = routeExport as SolidRouteInterceptHooks;
           cachedConfig =
             "config" in routeExport && routeExport.config
               ? routeExport.config
               : (routeExport as SolidRouteConfig<unknown, unknown, unknown, unknown, unknown>);
           return cachedConfig;
         }
+        cachedConfig = EMPTY_SOLID_CONFIG;
+        return cachedConfig;
       } catch {
         // Module may still be evaluating during circular SSR import; resolve lazily on render/preload
       }
       return EMPTY_SOLID_CONFIG;
     }
 
-    const eagerConfig = getRouteConfig();
+    const eagerConfig = resolveRouteTarget();
 
     let component: Component<RouteSectionProps> | undefined;
     if (entry.$component) {
       const RawComp = resolveLazyRouteComponent(entry.$component);
       if (!entry.$$route) {
         component = RawComp;
+      } else if (isResolved) {
+        const wrapFn = resolvedRoute?.[SOLID_ROUTE_WRAP_COMPONENT];
+        component = wrapFn ? wrapFn.call(resolvedRoute, RawComp, resolveRouteTarget) : RawComp;
       } else {
-        component = function BoundRouteValidationComponent(props: RouteSectionProps): JSX.Element {
-          return createComponent(RouteValidationProvider, {
-            get config() {
-              return getRouteConfig();
-            },
-            get children() {
-              return createComponent(RawComp, props);
-            },
-          });
+        let lazyWrapped: Component<RouteSectionProps> | undefined;
+        component = function DeferredRouteValidationComponent(
+          props: RouteSectionProps,
+        ): JSX.Element {
+          if (lazyWrapped === undefined) {
+            resolveRouteTarget();
+            const wrapFn = resolvedRoute?.[SOLID_ROUTE_WRAP_COMPONENT];
+            lazyWrapped = wrapFn
+              ? wrapFn.call(resolvedRoute, RawComp, resolveRouteTarget)
+              : RawComp;
+          }
+          return createComponent(lazyWrapped, props);
         };
         if ("preload" in RawComp && typeof (RawComp as { preload?: unknown }).preload === "function") {
           const rawPreload = (RawComp as { preload: () => unknown }).preload;
@@ -108,41 +127,24 @@ export function interceptFileRoutes<const TManifest extends readonly unknown[]>(
     }
 
     let preload: ((args: Record<string, unknown>) => unknown) | undefined;
-    if (eagerConfig.preload || entry.$$route) {
+    if (typeof eagerConfig.preload === "function" || (entry.$$route && !isResolved)) {
       preload = function preloadValidatedRoute(args: Record<string, unknown>): unknown {
-        const currentConfig = getRouteConfig();
+        const currentConfig = resolveRouteTarget();
         if (!currentConfig.preload || typeof currentConfig.preload !== "function") {
           return undefined;
         }
-        const rawParams =
-          (args.params as Record<string, string | undefined>) ??
-          (EMPTY_RECORD as Record<string, string | undefined>);
+        const preloadFn = resolvedRoute?.[SOLID_ROUTE_PRELOAD];
+        if (preloadFn) {
+          return preloadFn.call(resolvedRoute, args, currentConfig);
+        }
+        const rawParams = (args.params as Record<string, unknown>) ?? {};
         const locationObj = args.location as
           | { query?: Record<string, string | string[] | undefined> }
           | undefined;
-        const rawSearch = locationObj?.query
-          ? normalizeSearchParams(locationObj.query)
-          : (EMPTY_RECORD as Record<string, unknown>);
-
-        const context = { rawParams, rawSearch };
-        const paramsTuple = evaluateRouteTarget(
-          "params",
-          currentConfig.params,
-          rawParams,
-          context,
-          currentConfig.onError,
-        );
-        const searchTuple = evaluateRouteTarget(
-          "search",
-          currentConfig.search,
-          rawSearch,
-          context,
-          currentConfig.onError,
-        );
-
+        const rawSearch = locationObj?.query ?? {};
         return currentConfig.preload({
-          params: paramsTuple,
-          search: searchTuple,
+          params: [rawParams, undefined] as RouteValidationTuple<unknown>,
+          search: [rawSearch, undefined] as RouteValidationTuple<unknown>,
           location: args.location as Location,
         });
       };

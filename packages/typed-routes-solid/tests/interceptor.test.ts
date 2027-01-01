@@ -150,6 +150,34 @@ describe("Route Manifest Interceptor (interceptFileRoutes)", () => {
         expect.objectContaining({ params: [{ id: 77 }, undefined] }),
       );
     });
+
+    it("returns the raw component unwrapped and omits preload for schema-less defineRoute({}) routes", () => {
+      const RawComp = () => "Raw";
+      const emptyRoute = defineRoute({});
+      const schemaRoute = defineRoute({
+        params: v.object({ id: v.number() }),
+      });
+
+      const intercepted = interceptFileRoutes([
+        {
+          path: "/plain",
+          page: true,
+          $component: { require: () => ({ default: RawComp }) },
+          $$route: { require: () => ({ route: emptyRoute }) },
+        },
+        {
+          path: "/users/:id",
+          page: true,
+          $component: { require: () => ({ default: RawComp }) },
+          $$route: { require: () => ({ route: schemaRoute }) },
+        },
+      ] as const);
+
+      expect(intercepted[0].component).toBe(RawComp);
+      expect(intercepted[0].preload).toBeUndefined();
+      expect(intercepted[1].component).not.toBe(RawComp);
+      expect(intercepted[1].preload).toBeUndefined();
+    });
   });
 
   describe("Expected Failure & Validation Error Cases", () => {

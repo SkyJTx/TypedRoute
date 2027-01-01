@@ -5,12 +5,14 @@
  */
 
 import { describe, it, expect } from "vitest";
+import { createComponent, createSignal, Show, type Component } from "solid-js";
 import { render } from "@solidjs/testing-library";
-import { createRouter as createSolidRouter, int, type RouteDefinition } from "@solidjs/router";
+import { createRouter as createSolidRouter, int, memoryHistory, type RouteDefinition } from "@solidjs/router";
 import * as v from "valibot";
 import { createRouter } from "~/router/create-router";
 import { defineRoute } from "~/router/define-route";
 import { Link } from "~/components/link";
+import { attachActiveLink } from "~/components/active-links";
 
 describe("Router, Link, and useNavigate API (Local & Cross-App)", () => {
   const mockManifest = [
@@ -261,5 +263,212 @@ describe("Router, Link, and useNavigate API (Local & Cross-App)", () => {
     ]) {
       expect(fastBig.match(url)).toEqual(nativeBig.match(url));
     }
+  });
+
+  it("tracks data-active and aria-current via keyed pathname-prefix index with exact/prefix, query order, authored preservation, base, external, reactive href, and ref-counted cleanup", async () => {
+    const flushNav = async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    };
+
+    const appManifest = [
+      { path: "/", page: true },
+      { path: "/users", page: true },
+      { path: "/users2", page: true },
+      { path: "/users/:id", page: true },
+      { path: "/items", page: true },
+    ] as const;
+
+    let nav!: (to: string, opts?: { params?: Record<string, unknown>; search?: Record<string, unknown> }) => void;
+    const [showFirst, setShowFirst] = createSignal(true);
+    const [dynamicId, setDynamicId] = createSignal(1);
+
+    const history = memoryHistory("/users/42?b=2&a=1");
+    const { Router, Link: AppLink, useNavigate } = createRouter<typeof appManifest, AppRegistry>({
+      history,
+      apps: { admin: { baseUrl: "https://admin.example.com" } },
+      routes: [
+        { path: "/", component: () => "Home" },
+        { path: "/users", component: () => "Users" },
+        { path: "/users2", component: () => "Users2" },
+        { path: "/users/:id", component: () => "UserDetail" },
+        { path: "/items", component: () => "Items" },
+      ],
+    });
+
+    const makeLink = (
+      Comp: unknown,
+      props: Record<string, unknown>,
+    ) => createComponent(Comp as Component<Record<string, unknown>>, props);
+
+    const { container, unmount } = render(() =>
+      Router({
+        children: (props) => {
+          nav = useNavigate() as unknown as typeof nav;
+          const authoredEl = document.createElement("a");
+          authoredEl.setAttribute("href", "/users/42?a=1&b=2");
+          authoredEl.setAttribute("aria-current", "step");
+          const authoredHandle = attachActiveLink(authoredEl);
+          authoredHandle?.update("/users/42?a=1&b=2", undefined, undefined);
+
+          const dlEl = document.createElement("a");
+          dlEl.setAttribute("href", "/users/42?a=1&b=2");
+          dlEl.setAttribute("download", "");
+          const dlHandle = attachActiveLink(dlEl);
+          dlHandle?.update("/users/42?a=1&b=2", undefined, undefined);
+
+          const navEl = document.createElement("nav");
+          navEl.append(authoredEl, dlEl);
+
+          return [
+            makeLink(Show, {
+              get when() {
+                return showFirst();
+              },
+              get children() {
+                return makeLink(AppLink, { to: "/", children: "Home" });
+              },
+            }),
+            makeLink(AppLink, { to: "/users", children: "Users" }),
+            makeLink(AppLink, { to: "/users2", children: "Users2" }),
+            makeLink(AppLink, {
+              to: "/users/:id",
+              params: { id: 42 },
+              search: { a: 1, b: 2 },
+              children: "U42",
+            }),
+            makeLink(AppLink, {
+              to: "/users/:id",
+              get params() {
+                return { id: dynamicId() };
+              },
+              children: "Dyn",
+            }),
+            navEl,
+            makeLink(AppLink, {
+              to: "/users/:id",
+              params: { id: 42 },
+              target: "_blank",
+              children: "ExtTarget",
+            }),
+            makeLink(AppLink, {
+              to: "/users/:id",
+              params: { id: 42 },
+              rel: "external",
+              children: "ExtRel",
+            }),
+            makeLink(AppLink, {
+              app: "admin",
+              to: "/audit/:reportId",
+              params: { reportId: "r1" },
+              children: "Cross",
+            }),
+            props.children,
+          ];
+        },
+      }),
+    );
+
+    const byText = (label: string) =>
+      Array.from(container.querySelectorAll("a")).find((a) => a.textContent === label)!;
+    const authoredAnchor = container.querySelector('a[aria-current="step"]')!;
+    const dlAnchor = container.querySelector("a[download]")!;
+
+    expect(byText("Home").hasAttribute("data-active")).toBe(false);
+    expect(byText("Users").hasAttribute("data-active")).toBe(true);
+    expect(byText("Users").getAttribute("aria-current")).toBeNull();
+    expect(byText("Users2").hasAttribute("data-active")).toBe(false);
+    expect(byText("U42").hasAttribute("data-active")).toBe(true);
+    expect(byText("U42").getAttribute("aria-current")).toBe("page");
+    expect(byText("Dyn").hasAttribute("data-active")).toBe(false);
+    expect(authoredAnchor.getAttribute("aria-current")).toBe("step");
+    expect(dlAnchor.hasAttribute("data-active")).toBe(false);
+    expect(byText("ExtTarget").hasAttribute("data-active")).toBe(false);
+    expect(byText("ExtRel").hasAttribute("data-active")).toBe(false);
+    expect(byText("Cross").hasAttribute("data-active")).toBe(false);
+
+    // Reactive params update moves link into the active bucket
+    setDynamicId(42);
+    await flushNav();
+    expect(byText("Dyn").hasAttribute("data-active")).toBe(true);
+    expect(byText("Dyn").getAttribute("aria-current")).toBeNull();
+
+    // Unmounting the first mounted Link must NOT dispose the shared router index
+    setShowFirst(false);
+    await flushNav();
+
+    // Navigate to /users2 — /users prefix must NOT match /users2
+    nav("/users2");
+    await flushNav();
+    expect(byText("Users").hasAttribute("data-active")).toBe(false);
+    expect(byText("Users2").hasAttribute("data-active")).toBe(true);
+    expect(byText("Users2").getAttribute("aria-current")).toBe("page");
+    expect(byText("U42").hasAttribute("data-active")).toBe(false);
+    expect(byText("U42").getAttribute("aria-current")).toBeNull();
+    expect(byText("Dyn").hasAttribute("data-active")).toBe(false);
+    expect(authoredAnchor.getAttribute("aria-current")).toBe("step");
+
+    // Navigate to /items — clears /users2
+    nav("/items");
+    await flushNav();
+    expect(byText("Users2").hasAttribute("data-active")).toBe(false);
+    expect(byText("Users2").getAttribute("aria-current")).toBeNull();
+
+    unmount();
+
+    // Base path exact-only root & out-of-base exclusion
+    const baseManifest = [
+      { path: "/app", page: true },
+      { path: "/app/users", page: true },
+      { path: "/other", page: true },
+    ] as const;
+    const baseHistory = memoryHistory("/app");
+    const { Router: BaseRouter, Link: BaseLink } = createRouter<typeof baseManifest>({
+      history: baseHistory,
+      base: "/app",
+      routes: [
+        { path: "/", component: () => "AppHome" },
+        { path: "/users", component: () => "AppUsers" },
+      ],
+    });
+    const baseRender = render(() =>
+      BaseRouter({
+        children: (props) => [
+          makeLink(BaseLink, { to: "/app", children: "AppHome" }),
+          makeLink(BaseLink, { to: "/app/users", children: "AppUsers" }),
+          makeLink(BaseLink, { to: "/other", children: "Out" }),
+          props.children,
+        ],
+      }),
+    );
+    const baseByText = (label: string) =>
+      Array.from(baseRender.container.querySelectorAll("a")).find((a) => a.textContent === label)!;
+    expect(baseByText("AppHome").hasAttribute("data-active")).toBe(true);
+    expect(baseByText("AppHome").getAttribute("aria-current")).toBe("page");
+    expect(baseByText("Out").hasAttribute("data-active")).toBe(false);
+    baseHistory.set({ value: "/app/users" });
+    await flushNav();
+    expect(baseByText("AppHome").hasAttribute("data-active")).toBe(false);
+    expect(baseByText("AppUsers").hasAttribute("data-active")).toBe(true);
+    expect(baseByText("Out").hasAttribute("data-active")).toBe(false);
+    baseRender.unmount();
+
+    // Custom `links` option falls back cleanly to claimElement without throwing
+    const customHistory = memoryHistory("/");
+    const { Router: CustomRouter, Link: CustomLink } = createRouter<typeof baseManifest>({
+      history: customHistory,
+      links: () => ({ track: () => false, pending: () => false }),
+      routes: [{ path: "/", component: () => "Home" }],
+    });
+    const customRender = render(() =>
+      CustomRouter({
+        children: (props) => [
+          makeLink(CustomLink, { to: "/app", children: "Custom" }),
+          props.children,
+        ],
+      }),
+    );
+    expect(customRender.container.querySelector("a")?.getAttribute("href")).toBe("/app");
+    customRender.unmount();
   });
 });

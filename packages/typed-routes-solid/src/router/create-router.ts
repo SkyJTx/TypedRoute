@@ -42,7 +42,11 @@ export function createRouter<
   const boundLink: TypedLinkComponent<TManifest, TApps> = createBoundLink<
     TManifest,
     TApps
-  >(config.apps);
+  >(config.apps, {
+    base: config.base,
+    explicitLinks: config.explicitLinks,
+    links: config.links,
+  });
 
   const boundUseNavigate = (): TypedNavigateFn<TManifest, TApps> =>
     useNavigate<TManifest, TApps>(config.apps);
