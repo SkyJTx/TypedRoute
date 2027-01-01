@@ -288,7 +288,7 @@ export const apiMiddleware = createMiddleware(routes, {
 });
 ```
 
-- **Zero-Allocation `TYPED_RESPONSE_BODY` Tagging**: `json(data, statusOrInit)` attaches the raw payload reference via the `TYPED_RESPONSE_BODY` symbol on the returned `Response` with zero `Object.defineProperty` or wrapper object overhead.
+- **Zero-Allocation `TYPED_RESPONSE_BODY` Tagging**: `json(data, statusOrInit)` attaches the raw payload reference via the `TYPED_RESPONSE_BODY` symbol on the returned `Response` with zero `Object.defineProperty` or wrapper object overhead. On the middleware hot path, routes without `responses` validators skip attaching the expando entirely while direct helper calls and OpenAPI error probing retain full metadata.
 - **Dynamic Error Handler Reflection (`resolveOpenAPIErrorContracts`)**: Both default RFC 9457 error handlers (`defaultOnValidationError`, `defaultOnApiError`) and any custom `onValidationError` / `onApiError` callbacks returning `json(...)` or `problem(...)` are probed once at startup and automatically reflected into `components.schemas` and `400` / `500` operation responses in `/openapi.json`.
 
 ---
