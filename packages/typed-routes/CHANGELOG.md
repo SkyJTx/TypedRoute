@@ -1,5 +1,13 @@
 # @skyjt/typed-routes
 
+## 0.11.1
+
+### Patch Changes
+
+- **Flattened POST JSON Dispatcher & Lazy `req.url` Extraction (`compiled-router.ts`, `request-event.ts`, `bun.ts`)**: Flattened `dispatchBodyOnlyJson` into a single `async` function caching `request.headers` once and avoiding nested `.then()` closure allocations (inlining `APIRequestEvent` construction for `createMiddleware` as well), and added `LAZY_SEARCH_STR` / `needsSearch` so `toBunServeOptions` skips eager `req.url` materialization and `?` scanning on routes without search schemas.
+- **Zero-Expando Hot-Path Responses & Monomorphic `APIRequestEvent` (`api-response.ts`, `compiled-router.ts`, `request-event.ts`)**: Skipped attaching the `[TYPED_RESPONSE_BODY]` expando inside `json()`, `text()`, `noContent()`, and `redirect()` while dispatching routes without response validators (with depth-counted `try`/`finally` unwinding so direct calls and OpenAPI error probing retain full metadata), and passed `LAZY_SEARCH_STR` in `dispatchRouteSearchOnly` to keep `APIRequestEvent._searchStr` monomorphic.
+- **Tree-Shaking Annotations (`api-response.ts`, `problem-details.ts`, `route-definition.ts`, `api-handler.ts`, `path-builder.ts`, `coercion.ts`, `jit-compiler.ts`, `validator-adapter.ts`, `request-event.ts`)**: Added `/* @__PURE__ */` annotations to top-level `Object.freeze`, `Symbol`, and `Map`/`WeakMap`/`Set` initializers and replaced `RouteValidationError`'s `static {}` block with a pure IIFE wrapper so client bundlers strip unused server/validation constants cleanly.
+
 ## 0.11.0
 
 ### Minor Changes

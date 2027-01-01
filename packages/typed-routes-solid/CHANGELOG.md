@@ -1,5 +1,14 @@
 # @skyjt/typed-routes-solid
 
+## 0.9.1
+
+### Patch Changes
+
+- **Keyed `O(depth + |active|)` Active-Link Index (`active-links.ts`, `link.ts`, `create-router.ts`)**: Replaced `@solidjs/router`'s `O(N)` `claimElement` sweep in `<Link>` with a client-only, router-scoped `ActiveLinkIndex` keyed by normalized pathname prefix (with ref-counted detached `createRoot` and `{ transparent: true }` hydration parity), preserving exact/prefix `data-active`, order-independent query `aria-current="page"` ownership, `base`/`explicitLinks`, and falling back to `claimElement` when a custom `links` plugin is configured.
+- **Decoupled Route Interceptor & Schema-Less Fast-Path (`route-hooks.ts`, `interceptor.ts`, `define-route.ts`, `link.ts`, `route-context.ts`)**: Moved component-wrapping and preload hooks onto internal symbols on `SolidDefinedRoute` so `interceptFileRoutes` no longer statically imports `RouteValidationProvider` or `jit-compiler.ts` (cutting the minimal 3-route client bundle from `97.70 KB` to `75.90 KB` raw / `27.69 KB` gzip with zero leaked validation/HTTP constants), skipped `RouteValidationProvider` wrapping and no-op `preload` closures on schema-less `defineRoute({})` routes, and annotated `DEFAULT_LINK`, `RouteValidationContext`, and `activeLinkIndexes` with `/* @__PURE__ */`.
+- Updated dependencies:
+  - `@skyjt/typed-routes@0.11.1` (peerDependency updated to `"^0.11.1"`)
+
 ## 0.9.0
 
 ### Minor Changes
