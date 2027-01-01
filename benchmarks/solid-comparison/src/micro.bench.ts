@@ -21,7 +21,7 @@ const METRIC_GROUPS: Array<{ title: string; keys: Array<{ key: string; label: st
     ],
   },
   {
-    title: "Route Matching Scaling (N = 10)",
+    title: "Standalone router.match() Scaling (N = 10)",
     keys: [
       { key: "match.10.static_head", label: "Static head (/)" },
       { key: "match.10.static_tail", label: "Static tail" },
@@ -31,7 +31,7 @@ const METRIC_GROUPS: Array<{ title: string; keys: Array<{ key: string; label: st
     ],
   },
   {
-    title: "Route Matching Scaling (N = 50)",
+    title: "Standalone router.match() Scaling (N = 50)",
     keys: [
       { key: "match.50.static_head", label: "Static head (/)" },
       { key: "match.50.static_tail", label: "Static tail" },
@@ -41,7 +41,7 @@ const METRIC_GROUPS: Array<{ title: string; keys: Array<{ key: string; label: st
     ],
   },
   {
-    title: "Route Matching Scaling (N = 250)",
+    title: "Standalone router.match() Scaling (N = 250)",
     keys: [
       { key: "match.250.static_head", label: "Static head (/)" },
       { key: "match.250.static_tail", label: "Static tail" },
@@ -64,6 +64,11 @@ function printTable(results: MicroWorkerResult[]): void {
   const baseline = results.find((r) => r.targetId === "solid-router");
 
   for (const grp of METRIC_GROUPS) {
+    if (grp.title.startsWith("Standalone router.match() Scaling (N = 10)")) {
+      console.log(
+        "\nNote: Measures standalone router.match() / matchRoutes() (@skyjt/typed-routes-solid uses createFastRouteMatcher; @solidjs/router's internal <Router> uses its own matcher during SPA/SSR).",
+      );
+    }
     console.log(`\n--- [${grp.title}] ---`);
     console.log(
       "| Metric                                | " +

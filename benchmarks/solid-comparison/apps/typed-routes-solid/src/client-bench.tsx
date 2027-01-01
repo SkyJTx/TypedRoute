@@ -14,7 +14,6 @@ import {
   type FileRouteEntry,
 } from "@skyjt/typed-routes-solid";
 import * as v from "valibot";
-import { parseStrictInt } from "../../../fixtures/payloads";
 
 export interface ClientBenchOutput {
   mount100LinksMs: number;
@@ -48,17 +47,31 @@ export async function runClientBenchmarks(): Promise<ClientBenchOutput> {
   let searchValidatorCalls = 0;
   let userMountCount = 0;
 
+  const userParamsSchema = v.object({
+    id: v.pipe(
+      v.unknown(),
+      v.transform((raw) => {
+        paramsValidatorCalls++;
+        if (typeof raw === "number") return Number.isInteger(raw) ? raw : Number.NaN;
+        if (typeof raw === "string" && /^-?\d+$/.test(raw)) return Number(raw);
+        return Number.NaN;
+      }),
+      v.number(),
+      v.safeInteger(),
+    ),
+  });
+  const userSearchSchema = v.object({
+    tab: v.pipe(
+      v.optional(v.string(), "overview"),
+      v.transform((val) => {
+        searchValidatorCalls++;
+        return val;
+      }),
+    ),
+  });
   const userRoute = defineRoute({
-    params: (raw: unknown) => {
-      paramsValidatorCalls++;
-      const obj = raw as Record<string, unknown>;
-      return { id: parseStrictInt(obj.id) };
-    },
-    search: (raw: unknown) => {
-      searchValidatorCalls++;
-      const obj = raw as Record<string, unknown>;
-      return { tab: typeof obj.tab === "string" ? obj.tab : "overview" };
-    },
+    params: userParamsSchema,
+    search: userSearchSchema,
   });
 
   const issueRoute = defineRoute({

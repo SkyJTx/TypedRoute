@@ -70,17 +70,31 @@ async function benchmarkTargetSubprocess(
   const server = await spawnFrameworkServer(name, appName, undefined, mode);
 
   try {
-    // 1. Comprehensive Warm-up across ALL 4 routes
+    // 1. Comprehensive Warm-up across ALL 4 routes (sequential correctness + concurrent FTL tier-up)
+    const postPayloadStr = JSON.stringify(fixtures.post.payload);
+    const postHeaders = { "Content-Type": "application/json" };
     for (let i = 0; i < 100; i++) {
       await fetch(`${server.url}${fixtures.static.path}`);
       await fetch(`${server.url}${fixtures.dynamic.path}`);
       await fetch(`${server.url}${fixtures.query.path}`);
       await fetch(`${server.url}${fixtures.post.path}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(fixtures.post.payload),
+        headers: postHeaders,
+        body: postPayloadStr,
       });
     }
+    await autocannon({ url: `${server.url}${fixtures.static.path}`, connections: 50, pipelining: 1, amount: 1500 });
+    await autocannon({ url: `${server.url}${fixtures.dynamic.path}`, connections: 50, pipelining: 1, amount: 1500 });
+    await autocannon({ url: `${server.url}${fixtures.query.path}`, connections: 50, pipelining: 1, amount: 1500 });
+    await autocannon({
+      url: `${server.url}${fixtures.post.path}`,
+      connections: 50,
+      pipelining: 1,
+      amount: 1500,
+      method: "POST",
+      headers: postHeaders,
+      body: postPayloadStr,
+    });
 
     // Cooldown post warmup
     await new Promise((r) => setTimeout(r, 400));

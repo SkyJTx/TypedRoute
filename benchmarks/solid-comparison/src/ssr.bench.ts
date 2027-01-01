@@ -130,6 +130,10 @@ export async function runSsrHttpBenchmarks(
         await (await fetch(`${server.url}${urls.deepIssueNoHash}`)).text();
         await (await fetch(`${server.url}${urls.userDetailInvalid}`)).text();
       }
+      await autocannon({ url: `${server.url}${urls.home}`, connections: 20, pipelining: 1, amount: 200 });
+      await autocannon({ url: `${server.url}${urls.userDetail}`, connections: 20, pipelining: 1, amount: 200 });
+      await autocannon({ url: `${server.url}${urls.deepIssueNoHash}`, connections: 20, pipelining: 1, amount: 200 });
+      await autocannon({ url: `${server.url}${urls.userDetailInvalid}`, connections: 20, pipelining: 1, amount: 200 });
       await new Promise((r) => setTimeout(r, 300));
 
       const statsBefore = await pidusage(server.proc.pid);

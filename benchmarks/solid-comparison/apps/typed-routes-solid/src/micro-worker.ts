@@ -5,6 +5,7 @@
  */
 
 import { bench, group, run } from "mitata";
+import { int } from "@solidjs/router";
 import {
   buildUrl,
   createRouter,
@@ -81,11 +82,47 @@ function buildRouterForScale(scale: number) {
   const manifest: FileRouteEntry[] = specs.map((spec) => ({
     path: spec.pattern,
     page: true,
+    ...(spec.id === "usersDetail"
+      ? {
+          $$route: {
+            require: () => ({
+              route: defineRoute({ params: userParamsSchema, search: userSearchSchema }),
+            }),
+          },
+        }
+      : {}),
+    ...(spec.id === "items"
+      ? {
+          $$route: {
+            require: () => ({
+              route: defineRoute({ search: itemsSearchSchema }),
+            }),
+          },
+        }
+      : {}),
+    ...(spec.id === "orgProjectIssue"
+      ? {
+          $$route: {
+            require: () => ({
+              route: defineRoute({ params: issueParamsSchema, search: issueSearchSchema }),
+            }),
+          },
+        }
+      : {}),
     $component: { require: () => ({ default: () => null }) },
   }));
-  return createRouter<typeof manifest>({
-    routes: interceptFileRoutes(manifest),
+  const routes = interceptFileRoutes(manifest).map((r, i) => {
+    const spec = specs[i];
+    if (spec.numberParams.length > 0) {
+      const matchFilters: Record<string, typeof int> = {};
+      for (const p of spec.numberParams) {
+        matchFilters[p] = int;
+      }
+      return { ...r, matchFilters };
+    }
+    return r;
   });
+  return createRouter<typeof manifest>({ routes });
 }
 
 const coreRouter = createRouter<typeof coreManifest>({

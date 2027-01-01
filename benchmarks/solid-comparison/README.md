@@ -24,11 +24,11 @@ Process-isolated, workspace-in-workspace benchmark suite comparing **four explic
 
 | Phase | Script | Measures |
 | :--- | :--- | :--- |
-| **1. Core Microbenchmarks** | `bench:micro` | URL building, route matching scaling (`N=10, 50, 250`), validation & lazy bypass (Mitata) |
-| **2A. Client Reactivity & DOM** | `bench:reactivity` | 100/1000 link mount, active-state nav, param/search isolation, error recovery (`happy-dom` on compiled client bundles) |
-| **2B. Real Browser (Optional)** | `bench:browser` | Headless Chromium via Playwright (auto-skips if Chromium is not installed) |
-| **3A/3B. SSR Micro & Live HTTP** | `bench:ssr` | Sync/async SSR microbenchmarks + `Bun.serve` + Autocannon live load tests (`raw` & `validated`) |
-| **3C. Full-Stack Mixed Track** | `bench:fullstack` | Separate leaderboard: unified middleware (`typed-routes-solid`) vs Hono API + SSR |
+| **1. Core Microbenchmarks** | `bench:micro` | URL building, standalone `router.match()` scaling (`N=10, 50, 250`) with equalized `matchFilters`, validation & lazy bypass (Mitata) |
+| **2A. Client Reactivity & DOM** | `bench:reactivity` | 100/1000 link mount, active-state nav, param/search isolation, error recovery with Valibot parity across all contenders (`happy-dom` on compiled client bundles) |
+| **2B. Real Browser (Optional)** | `bench:browser` | Real `.click()` + DOM-commit measurement in headless Chromium via Playwright (with `channel: "chromium"` fallback; auto-skips if Chromium is not installed) |
+| **3A/3B. SSR Micro & Live HTTP** | `bench:ssr` | Sync/async SSR microbenchmarks + `Bun.serve` + Autocannon live load tests with concurrent warmups (`raw` & `validated`) |
+| **3C. Full-Stack Mixed Track** | `bench:fullstack` | Separate leaderboard with concurrent warmups: unified middleware (`typed-routes-solid`) vs Hono API + SSR |
 | **4. Production Bundle Size** | `bench:bundle` | Vite minimal (3-route) vs full (50-route code-split) Raw/Gzip/Brotli + server symbol leak audit |
 | **5. TypeScript Scaling & Safety** | `bench:typecheck` | `tsc --extendedDiagnostics` at `N=10, 50, 150, 300` + 7-check static safety scorecard |
 | **6. Memory & Leak Audit** | `bench:memory` | `Bun.gc(true)` heap retention over 50k URL builds, 10k SPA navs, and 10k SSR renders |

@@ -21,6 +21,13 @@ function generateLazyRouteModules() {
 
   for (const spec of specs) {
     const filePath = resolve(generatedDir, `${spec.id}.tsx`);
+    if (spec.id === "usersDetail") {
+      writeFileSync(
+        filePath,
+        `import * as v from "valibot";\nimport { defineRoute } from "@skyjt/typed-routes-solid";\n\nexport const route = defineRoute({ params: v.object({ id: v.number() }), search: v.object({ tab: v.optional(v.string(), "overview"), page: v.optional(v.number(), 1) }) });\n\nexport default function Route_usersDetail() {\n  const [params] = route.useParams();\n  const [search] = route.useSearch();\n  return <div id="user-view">User #{params()?.id ?? ""} ({search()?.tab ?? "overview"})</div>;\n}\n`,
+      );
+      continue;
+    }
     const paramFields = [
       ...spec.numberParams.map((p) => `${p}: v.number()`),
       ...spec.stringParams.map((p) => `${p}: v.string()`),

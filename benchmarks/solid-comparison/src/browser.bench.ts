@@ -56,9 +56,13 @@ export async function runBrowserBenchmarks(): Promise<BrowserBenchmarkResult> {
   try {
     browser = await playwright.chromium.launch({ headless: true });
   } catch (err) {
-    const reason = `Chromium browser binary unavailable (${err instanceof Error ? err.message.split("\n")[0] : String(err)}). Install via: bunx playwright install chromium`;
-    console.log(`[SKIP] ${reason}\n`);
-    return { skipped: true, reason, results: [] };
+    try {
+      browser = await playwright.chromium.launch({ headless: true, channel: "chromium" });
+    } catch (fallbackErr) {
+      const reason = `Chromium browser binary unavailable (${fallbackErr instanceof Error ? fallbackErr.message.split("\n")[0] : String(fallbackErr)} / ${err instanceof Error ? err.message.split("\n")[0] : String(err)}). Install via: bunx playwright install chromium`;
+      console.log(`[SKIP] ${reason}\n`);
+      return { skipped: true, reason, results: [] };
+    }
   }
 
   const results: BrowserBenchmarkResult["results"] = [];
@@ -89,11 +93,11 @@ export async function runBrowserBenchmarks(): Promise<BrowserBenchmarkResult> {
     await browser.close();
   }
 
-  console.log("| Target                              | 1k Links Mount | Param Nav | Search Nav |");
-  console.log("| :---------------------------------- | -------------: | --------: | ---------: |");
+  console.log("| Target                              | 1k Links Mount | Click Nav | Param Nav | Search Nav |");
+  console.log("| :---------------------------------- | -------------: | --------: | --------: | ---------: |");
   for (const r of results) {
     console.log(
-      `| ${r.targetName.padEnd(35)} | ${(r.mount1000LinksMs + " ms").padStart(14)} | ${(r.paramNavMsPerNav + " ms").padStart(9)} | ${(r.searchNavMsPerNav + " ms").padStart(10)} |`,
+      `| ${r.targetName.padEnd(35)} | ${(r.mount1000LinksMs + " ms").padStart(14)} | ${(r.clickNavMsPerNav + " ms").padStart(9)} | ${(r.paramNavMsPerNav + " ms").padStart(9)} | ${(r.searchNavMsPerNav + " ms").padStart(10)} |`,
     );
   }
   console.log("");

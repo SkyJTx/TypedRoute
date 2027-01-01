@@ -21,6 +21,13 @@ function generateLazyRouteModules() {
 
   for (const spec of specs) {
     const filePath = resolve(generatedDir, `${spec.id}.tsx`);
+    if (spec.id === "usersDetail") {
+      writeFileSync(
+        filePath,
+        `import { useParams, useSearchParams } from "@solidjs/router";\nexport default function Route_usersDetail() {\n  const params = useParams<{ id: string }>();\n  const [search] = useSearchParams();\n  return <div id="user-view">User #{params.id} ({String(search.tab ?? "overview")})</div>;\n}\n`,
+      );
+      continue;
+    }
     writeFileSync(
       filePath,
       `export default function Route_${spec.id}() {\n  return <div>Route ${spec.id} (${spec.pattern})</div>;\n}\n`,

@@ -75,6 +75,18 @@ export async function runFullstackBenchmarks(durationSec = 3): Promise<TargetHtt
           })
         ).text();
       }
+      await autocannon({ url: `${server.url}${urls.home}`, connections: 20, pipelining: 1, amount: 200 });
+      await autocannon({ url: `${server.url}${urls.userDetail}`, connections: 20, pipelining: 1, amount: 200 });
+      await autocannon({ url: `${server.url}${apiFixtures.items.path}`, connections: 50, pipelining: 1, amount: 1000 });
+      await autocannon({
+        url: `${server.url}${apiFixtures.postUser.path}`,
+        connections: 50,
+        pipelining: 1,
+        amount: 1000,
+        method: "POST",
+        headers: postHeaders,
+        body: postBody,
+      });
       await new Promise((r) => setTimeout(r, 300));
 
       const statsBefore = await pidusage(server.proc.pid);
